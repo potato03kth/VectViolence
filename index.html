@@ -18,6 +18,8 @@
   <div id="numbers"></div>
 </div>
 
+<div id="space-legend" class="hud"></div>
+
 <div id="legend" class="hud">
   <div id="legend-color">
     <div id="legend-title"></div>
@@ -35,13 +37,46 @@
 
 <aside id="panel">
   <section>
+    <h2>보기 <kbd>S</kbd></h2>
+    <div class="btn-row">
+      <button data-viewmode="space" title="단면 없이 A만 공간에">A 공간 보기</button>
+      <button data-viewmode="section" title="단면 위 화살표와 색, 게이지 붓·경로 적분">단면 보기</button>
+    </div>
+    <div class="space-only">
+      <label class="chk"><input type="checkbox" id="sp-aLines"> <span class="sw sw-a"></span>A 유선 (A를 따라가는 선)</label>
+      <label class="chk"><input type="checkbox" id="sp-aFlow"> A 흐름 (선 위의 빛, 빠를수록 |A| 큼)</label>
+      <label class="chk"><input type="checkbox" id="sp-aArrows"> A 화살표</label>
+      <div id="arrow-opts">
+        <div class="btn-row">
+          <button data-arrowmode="scatter" title="공간 전체에 흩뿌림, 길이 ∝ |A|">공간에 흩뿌리기</button>
+          <button data-arrowmode="layers" title="수평 층 위 규칙 격자, 길이 거의 고정">수평 층</button>
+        </div>
+        <label class="slider">화살표 불투명도 <span id="v-arrowop"></span>
+          <input type="range" id="sp-arrowop" min="0.1" max="1" step="0.05"></label>
+        <div id="layer-opts">
+        <label class="slider">층 개수 <span id="v-layers"></span>
+          <input type="range" id="sp-layers" min="1" max="15" step="1"></label>
+        <label class="slider">층 높이 범위 <span id="v-span"></span>
+          <input type="range" id="sp-span" min="0.1" max="2.4" step="0.1"></label>
+        </div>
+      </div>
+      <label class="chk"><input type="checkbox" id="sp-bLines"> <span class="sw sw-b"></span>B 자기력선 <kbd>B</kbd></label>
+      <label class="slider">유선·자기력선 불투명도 <span id="v-lineop"></span>
+        <input type="range" id="sp-lineop" min="0.1" max="1" step="0.05"></label>
+      <label class="slider">선 개수 <span id="v-density"></span>
+        <input type="range" id="sp-density" min="1" max="3" step="1"></label>
+      <div class="dim small">게이지 붓·고리·열린 경로는 단면 보기에서 씁니다. 붓질한 λ는 여기에도 그대로 반영됩니다.</div>
+    </div>
+  </section>
+
+  <section>
     <h2>프리셋</h2>
     <div class="btn-row" id="preset-buttons"></div>
     <label class="chk" id="opt-opposite-wrap"><input type="checkbox" id="opt-opposite"> 반대 방향 전류</label>
     <label class="chk" id="opt-finite-wrap"><input type="checkbox" id="opt-finite"> 유한 길이 (고리 20개 쌓기)</label>
   </section>
 
-  <section>
+  <section class="section-only">
     <h2>단면</h2>
     <div class="btn-row">
       <button data-plane="xy">xy</button>
@@ -57,7 +92,7 @@
     <div class="dim small">장면의 흰 손잡이를 끌어도 단면이 움직입니다.</div>
   </section>
 
-  <section>
+  <section class="section-only">
     <h2>레이어</h2>
     <div class="btn-row">
       <button data-pair="curl" title="B_n = 평면 안 A의 회전">A 화살표 + B<sub>n</sub> 색</button>
@@ -70,16 +105,20 @@
     <label class="chk"><input type="radio" name="l-color" value="An"> A 수직성분 A<sub>n</sub></label>
     <label class="chk"><input type="radio" name="l-color" value="Bn"> B 수직성분 B<sub>n</sub></label>
     <label class="chk"><input type="radio" name="l-color" value="div"> 발산 ∇·A′ (게이지 붓 자국)</label>
-    <label class="slider">도선 불투명도 <span id="v-wire"></span>
-      <input type="range" id="s-wire" min="0.1" max="1" step="0.05"></label>
-    <label class="chk"><input type="checkbox" id="l-current"> 전류 흐름 애니메이션 <kbd>I</kbd></label>
-    <div class="dim small">끄면 도선 위 작은 원뿔(전류 방향, 도선 접선)으로 바뀝니다.</div>
     <label class="chk"><input type="checkbox" id="l-lock"> 색·밝기 척도 고정 <kbd>K</kbd></label>
     <div class="dim small">끄면 단면마다 최대값에 맞춰 다시 칠합니다. 켜면 단면을 기울이거나 옮길 때 값이 실제로 커지고 작아지는 게 보입니다.</div>
     <label class="chk"><input type="checkbox" id="l-plane"> 단면 테두리와 손잡이</label>
   </section>
 
-  <section id="tools">
+  <section>
+    <h2>도선</h2>
+    <label class="slider">도선 불투명도 <span id="v-wire"></span>
+      <input type="range" id="s-wire" min="0.1" max="1" step="0.05"></label>
+    <label class="chk"><input type="checkbox" id="l-current"> 전류 흐름 애니메이션 <kbd>I</kbd></label>
+    <div class="dim small">끄면 도선 위 작은 원뿔(전류 방향, 도선 접선)으로 바뀝니다.</div>
+  </section>
+
+  <section id="tools" class="section-only">
     <h2>게이지 · 경로 적분</h2>
     <div class="btn-row">
       <button id="mode-view" title="드래그 = 카메라 회전">보기</button>
@@ -148,7 +187,7 @@
     </div>
   </section>
 
-  <section>
+  <section class="section-only">
     <h2>품질</h2>
     <label class="slider">단면 격자 <span id="v-grid"></span>
       <input type="range" id="s-grid" min="20" max="100" step="2"></label>
@@ -160,7 +199,7 @@
       <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
       <ul class="small">
         <li>호버 값 읽기, A<sub>n</sub> 등고선 <b>M4b</b></li>
-        <li>공간 모드, B 자기력선 <b>M5</b></li>
+        <li>공간 보기의 게이지 붓·경로 도구, 발표 보기 굵기 <b>M5 나머지</b></li>
         <li>샌드박스 (도선 추가) <b>M6</b></li>
         <li>폰 화면(아래 서랍, 터치), 발표 보기 마무리 <b>M7</b></li>
         <li>시험 전하, 재생/정지 <b>M8</b></li>
@@ -172,7 +211,7 @@
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
-    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>

@@ -6,6 +6,18 @@ import {
   makeScene, sceneAB, numericDivCurl, nearSolenoidWall, lambdaAt,
   lineIntegral, loopPieces, openPathPieces, loopFlux, wireNearSurface,
 } from './physics.js';
+import { traceLines, fieldFn, boxMeanA, layerSamples, jitterSamples } from './fieldlines.js';
+
+// 유선 묶음을 전송용 평평한 배열로
+function packLines(res) {
+  const L = res.lines;
+  let n = 0;
+  for (const l of L) n += l.mag.length;
+  const pts = new Float32Array(n * 3), mag = new Float32Array(n), off = new Int32Array(L.length + 1), closed = new Uint8Array(L.length);
+  let k = 0;
+  L.forEach((l, i) => { pts.set(l.pts, k * 3); mag.set(l.mag, k); k += l.mag.length; off[i + 1] = k; closed[i] = l.closed ? 1 : 0; });
+  return { pts, mag, off, closed, ref: res.ref };
+}
 
 let sc = makeScene();
 let hasWires = false;
@@ -54,6 +66,28 @@ self.onmessage = (e) => {
     const transfer = [buf.buffer];
     if (dbuf) transfer.push(dbuf.buffer);
     self.postMessage({ type: 'section', id, row0, row1, buf, dbuf }, transfer);
+    return;
+  }
+  if (m.type === 'space') {
+    // 공간 보기 (M5 앞당김): A′ 유선, B 자기력선, 흩뿌린 화살표용 점
+    const t0 = performance.now();
+    sc.eps = m.eps ?? sc.eps;
+    const res = { type: 'space', id: m.id };
+    const shift = hasWires && m.shiftA ? boxMeanA(sc, m.half) : null;
+    res.shift = shift;
+    const fA = fieldFn(sc, 'A', shift);
+    if (hasWires) {
+      res.A = packLines(traceLines(fA, { half: m.half, dsep: m.dsepA, maxLines: m.maxA, seedGrid: m.seedGrid }));
+      // 자기력선은 다른 선에 가까워져도 멈추지 않고(끊김 방지) 공 바깥 1.5배까지 따라간다. 바깥 부분은 그릴 때 흐려진다.
+      if (m.wantB) res.B = packLines(traceLines(fieldFn(sc, 'B'), { half: m.half, dsep: m.dsepB, maxLines: m.maxB, seedGrid: m.seedGrid, seed: 5, stopNear: false, outer: m.half * 1.5 }));
+      // 화살표 배치: 'scatter' 공간 전체 지터 격자 | 'layers' 수평 층 위 규칙 격자
+      if (m.arrowsN) res.arrows = m.arrowMode === 'layers'
+        ? layerSamples(fA, m.arrowHalf, m.arrowsN, m.arrowZs)
+        : jitterSamples(fA, m.half, m.arrowsN);
+      res.arrowMode = m.arrowMode;
+    }
+    res.ms = performance.now() - t0;
+    self.postMessage(res);
     return;
   }
   if (m.type === 'paths') {

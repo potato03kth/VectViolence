@@ -27,6 +27,8 @@ if (window.innerWidth < window.innerHeight) HOME.pos.multiplyScalar(Math.min(1.8
 
 // ---------------------------------------------------------------- 상태
 const state = {
+  view: 'space',      // 'space': A만 3D로 (기본) | 'section': 단면 모드
+  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2, arrowMode: 'scatter', layers: 3, layerSpan: 1.5, lineOpacity: 1, arrowOpacity: 0.85 },
   presetIndex: 0,
   options: { opposite: false, finite: false },
   section: { ...SECTION_XY },
@@ -545,8 +547,9 @@ const pathKnobs = { p0: makeKnob(PATH_COLOR, 0.07), m: makeKnob(0xffc0ea, 0.05),
 
 function buildLoop() {
   const L = state.loop;
-  for (const o of [loopTube, loopCones, loopKnob]) o.visible = L.show;
-  if (!L.show) return;
+  const show = L.show && state.view === 'section';
+  for (const o of [loopTube, loopCones, loopKnob]) o.visible = show;
+  if (!show) return;
   const lp = loopSpec();
   const pcs = loopPieces(lp);
   setTube(loopTube, samplePieces(pcs, lp.shape === 'rect' ? 1 : 160), true);
@@ -557,8 +560,9 @@ function buildLoop() {
 }
 function buildPath() {
   const P = state.path;
-  for (const o of [pathTube, pathCones, ...Object.values(pathKnobs)]) o.visible = P.show;
-  if (!P.show) return;
+  const show = P.show && state.view === 'section';
+  for (const o of [pathTube, pathCones, ...Object.values(pathKnobs)]) o.visible = show;
+  if (!show) return;
   const pcs = openPathPieces(P);
   const pts = samplePieces(pcs, 120);
   pts.push([...P.p1]);
@@ -580,6 +584,323 @@ function placeSectionGroup(sec) {
   sectionGroup.matrixAutoUpdate = false;
   sectionGroup.matrix.copy(m);
   sectionGroup.matrixWorldNeedsUpdate = true;
+}
+
+// ---------------------------------------------------------------- 공간 보기: A만 3D로 (M5를 A 중심으로 앞당김)
+// 단면 없이 A′를 공간에 그대로 그린다.
+//  - A 유선: A′를 따라가는 3D 선. 밝기·굵기 = |A| (로그 척도, SPACE_DECADES 자릿수)
+//  - A 흐름: 유선 위를 A 방향으로 흐르는 빛 점. 빠르기 ∝ |A|
+//  - A 화살표: 지터 격자에 흩뿌린 3D 화살표. 길이 ∝ |A| (기준값에서 잘림), 밝기 = 로그
+//  - B 자기력선: 초록 선 (기본 꺼짐)
+// 선은 보통 알파 혼합으로 그린다. 겹친 곳은 밝아지지만 선 자신의 색보다 밝아지지 않는다(더하기 혼합처럼 하얗게 타지 않음).
+// 불투명도는 슬라이더(유선·화살표 따로).
+const SPACE_HALF = 2.4;
+const SPACE_DECADES = 2.5;
+const lineOpacityU = { value: 1 }, arrowOpacityU = { value: 0.85 }; // 메시를 다시 만들어도 같은 값을 쓰게 공유
+const FLOW_SPACING = 0.5;  // 흐름 점 간격 (장면 단위, 대략)
+const FLOW_SPEED = 0.9;    // |A| = 기준값일 때 흐름 점 속도 (장면 단위/초)
+const spaceGroup = new THREE.Group();
+scene.add(spaceGroup);
+const spaceDensity = { 1: { dsepA: 0.32, maxA: 50 }, 2: { dsepA: 0.24, maxA: 90 }, 3: { dsepA: 0.17, maxA: 180 } };
+
+function glowMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uOpacity: lineOpacityU },
+    vertexShader: /* glsl */`
+      attribute vec4 aCol;
+      varying vec4 vCol;
+      void main() {
+        vCol = aCol;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uOpacity;
+      varying vec4 vCol;
+      void main() {
+        float a = vCol.a * uOpacity;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(vCol.rgb, a);
+      }`,
+    transparent: true, depthWrite: false,
+  });
+}
+function makeGlowMesh(geo, max) {
+  const g = geo.clone();
+  const col = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
+  g.setAttribute('aCol', col);
+  const mesh = new THREE.InstancedMesh(g, glowMaterial(), max);
+  mesh.count = 0; mesh.frustumCulled = false; mesh.renderOrder = 4;
+  mesh.userData.max = max;
+  spaceGroup.add(mesh);
+  return mesh;
+}
+function growGlowMesh(mesh, n) {
+  if (n <= mesh.userData.max) return mesh;
+  spaceGroup.remove(mesh);
+  mesh.dispose();
+  const geo = mesh.geometry.deleteAttribute('aCol');
+  return mesh.userData.solid ? makeSolidMesh(geo, Math.ceil(n * 1.3), mesh.userData.order) : makeGlowMesh(geo, Math.ceil(n * 1.3));
+}
+const tubeGeo = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true).rotateX(Math.PI / 2);
+const flowGeo = new THREE.SphereGeometry(1, 8, 6);
+const shaftGeo = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5);
+const headGeo = new THREE.ConeGeometry(1, 1, 8).rotateX(Math.PI / 2).translate(0, 0, 0.5);
+let aTubes = makeGlowMesh(tubeGeo, 20000);
+let bTubes = makeGlowMesh(tubeGeo, 8000);
+let flowMesh = makeGlowMesh(flowGeo, 3000);
+// 화살표: 불투명도 슬라이더, 보통 알파 혼합, 깊이를 쓴다. 머리를 몸통보다 먼저 그려서(renderOrder)
+// 머리 뒤에 가려진 몸통은 깊이 검사에서 빠진다: 한 화살표 안에서 머리와 몸통이 겹쳐 두 번 칠해지지 않는다.
+// 앞면만 그린다(원기둥·원뿔은 볼록이라 한 픽셀에 한 겹).
+// 면 방향에 따라 살짝 음영을 줘서 원뿔·원기둥이 입체로 읽히게 한다.
+function solidMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uOpacity: arrowOpacityU },
+    transparent: true, depthWrite: true,
+    vertexShader: /* glsl */`
+      attribute vec4 aCol;
+      varying vec3 vCol;
+      varying float vShade;
+      void main() {
+        vec3 n = normalize(mat3(modelViewMatrix) * mat3(instanceMatrix) * normal);
+        vShade = 0.45 + 0.55 * abs(n.z);
+        vCol = aCol.rgb;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uOpacity;
+      varying vec3 vCol;
+      varying float vShade;
+      void main() { gl_FragColor = vec4(vCol * vShade, uOpacity); }`,
+  });
+}
+function makeSolidMesh(geo, max, order) {
+  const m = makeGlowMesh(geo, max);
+  m.material = solidMaterial();
+  m.renderOrder = order;
+  m.userData.order = order;
+  m.userData.solid = true;
+  return m;
+}
+let headMesh = makeSolidMesh(headGeo, 1200, 2);
+let shaftMesh = makeSolidMesh(shaftGeo, 1200, 2.05);
+
+// 세기 → [0, 1] (로그)
+function magT(m, ref) {
+  if (!(m > 0)) return 0;
+  return THREE.MathUtils.clamp(1 + Math.log10(m / ref) / SPACE_DECADES, 0, 1);
+}
+// A: 남색 → 파랑 → 하늘 → 흰색,  B: 진초록 → 초록 → 연초록
+const A_STOPS = [[0, 0.10, 0.12, 0.45], [0.45, 0.15, 0.40, 1.0], [0.8, 0.35, 0.85, 1.0], [1, 0.95, 1.0, 1.0]];
+const B_STOPS = [[0, 0.05, 0.30, 0.10], [0.6, 0.20, 0.85, 0.35], [1, 0.75, 1.0, 0.70]];
+function ramp(stops, t, out) {
+  let i = 1;
+  while (i < stops.length - 1 && t > stops[i][0]) i++;
+  const a = stops[i - 1], b = stops[i], f = (t - a[0]) / (b[0] - a[0] || 1);
+  for (let k = 0; k < 3; k++) out[k] = a[k + 1] + f * (b[k + 1] - a[k + 1]);
+  return out;
+}
+
+let spaceRes = null;  // 워커 결과
+let flowLines = [];   // { pts, n, closed, tau: Float32Array(n+1), T, count, ts: Float32Array(n) (각 점의 t) }
+let flowTime = 0;
+
+// 유선 묶음 → 원기둥 조각 (인스턴싱)
+function fillTubes(mesh, L, stops, r0, r1, alpha0) {
+  const { pts, mag, off, closed, ref } = L;
+  let total = 0;
+  for (let i = 0; i + 1 < off.length; i++) total += off[i + 1] - off[i] + (closed[i] ? 1 : 0);
+  mesh = growGlowMesh(mesh, total);
+  const col = mesh.geometry.getAttribute('aCol');
+  const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), mid = new THREE.Vector3(), c = [0, 0, 0];
+  let k = 0;
+  for (let i = 0; i + 1 < off.length; i++) {
+    const i0 = off[i], i1 = off[i + 1], n = i1 - i0;
+    const segs = closed[i] ? n : n - 1;
+    for (let j = 0; j < segs; j++) {
+      const p = i0 + j, p2 = i0 + ((j + 1) % n);
+      a.set(pts[3 * p], pts[3 * p + 1], pts[3 * p + 2]);
+      b.set(pts[3 * p2], pts[3 * p2 + 1], pts[3 * p2 + 2]);
+      d.subVectors(b, a);
+      const len = d.length();
+      if (len < 1e-6) continue;
+      const t = magT(0.5 * (mag[p] + mag[p2]), ref);
+      // 표시 공(반지름 SPACE_HALF) 바깥으로 나간 부분은 서서히 흐리게: 선이 뚝 잘려 보이지 않게
+      const rr = mid.set(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z)).length();
+      const edge = THREE.MathUtils.clamp(1 - (rr - SPACE_HALF * 0.9) / (SPACE_HALF * 0.6), 0, 1);
+      const r = r0 + (r1 - r0) * t;
+      q.setFromUnitVectors(z, d.multiplyScalar(1 / len));
+      mid.addVectors(a, b).multiplyScalar(0.5);
+      s.set(r, r, len * 1.02);
+      mtx.compose(mid, q, s);
+      mesh.setMatrixAt(k, mtx);
+      ramp(stops, t, c);
+      col.setXYZW(k, c[0], c[1], c[2], (alpha0 + (1 - alpha0) * t * t) * edge);
+      k++;
+    }
+  }
+  mesh.count = k;
+  mesh.instanceMatrix.needsUpdate = true;
+  col.needsUpdate = true;
+  return mesh;
+}
+
+// 흐름 점: 선마다 '시간' 좌표 τ = ∫ds/v, v ∝ |A|. 점들은 τ에서 같은 간격으로 흐른다.
+function buildFlow(L) {
+  flowLines = [];
+  const { pts, mag, off, closed, ref } = L;
+  let nTotal = 0;
+  for (let i = 0; i + 1 < off.length; i++) {
+    const i0 = off[i], n = off[i + 1] - i0, segs = closed[i] ? n : n - 1;
+    if (segs < 1) continue;
+    const tau = new Float32Array(segs + 1);
+    let len = 0;
+    for (let j = 0; j < segs; j++) {
+      const p = i0 + j, p2 = i0 + ((j + 1) % n);
+      const ds = Math.hypot(pts[3 * p2] - pts[3 * p], pts[3 * p2 + 1] - pts[3 * p + 1], pts[3 * p2 + 2] - pts[3 * p + 2]);
+      const v = FLOW_SPEED * Math.max(0.03, Math.min(3, 0.5 * (mag[p] + mag[p2]) / ref));
+      tau[j + 1] = tau[j] + ds / v;
+      len += ds;
+    }
+    const count = Math.max(1, Math.round(len / FLOW_SPACING));
+    const tm = magT(mag.slice(i0, i0 + n).reduce((x, y) => Math.max(x, y), 0), ref);
+    flowLines.push({ i0, n, segs, tau, T: tau[segs], count, tm, closed: !!closed[i] });
+    nTotal += count;
+  }
+  flowMesh = growGlowMesh(flowMesh, nTotal);
+}
+const _fq = new THREE.Quaternion(), _fs = new THREE.Vector3(), _fp = new THREE.Vector3(), _fd = new THREE.Vector3(), _fz = new THREE.Vector3(0, 0, 1), _fm = new THREE.Matrix4();
+function updateFlow(dt) {
+  if (!spaceRes || !spaceRes.A || !flowMesh.visible) return;
+  flowTime += dt;
+  const { pts, mag, ref } = spaceRes.A;
+  const col = flowMesh.geometry.getAttribute('aCol');
+  let k = 0;
+  for (const F of flowLines) {
+    for (let j = 0; j < F.count; j++) {
+      let t = (flowTime + (j * F.T) / F.count) % F.T;
+      // τ에서 조각 찾기
+      let lo = 0, hi = F.segs - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (F.tau[mid] <= t) lo = mid; else hi = mid - 1; }
+      const f = (t - F.tau[lo]) / (F.tau[lo + 1] - F.tau[lo] || 1);
+      const p = F.i0 + lo, p2 = F.i0 + ((lo + 1) % F.n);
+      _fd.set(pts[3 * p2] - pts[3 * p], pts[3 * p2 + 1] - pts[3 * p + 1], pts[3 * p2 + 2] - pts[3 * p + 2]);
+      _fp.set(pts[3 * p], pts[3 * p + 1], pts[3 * p + 2]).addScaledVector(_fd, f);
+      const m = mag[p] + f * (mag[p2] - mag[p]);
+      const tt = magT(m, ref);
+      // 열린 선은 양 끝에서 서서히 나타나고 사라진다
+      let fade = 1;
+      if (!F.closed) { const u = t / F.T; fade = Math.min(1, u * 8, (1 - u) * 8); }
+      const r = 0.008 + 0.014 * tt;
+      _fq.setFromUnitVectors(_fz, _fd.normalize());
+      _fs.set(r, r, r * 4);
+      _fm.compose(_fp, _fq, _fs);
+      flowMesh.setMatrixAt(k, _fm);
+      const a = tt * tt * fade;
+      col.setXYZW(k, 1.0, 0.95, 0.8, a);
+      k++;
+    }
+  }
+  flowMesh.count = k;
+  flowMesh.instanceMatrix.needsUpdate = true;
+  col.needsUpdate = true;
+}
+
+// 화살표 두 가지 배치 (토글):
+//  scatter: 공간 전체 지터 격자. 길이 ∝ |A| (기준값에서 자름), 밝기 = 로그 |A|
+//  layers : 수평 층 위 규칙 격자. 길이는 거의 고정(약한 곳도 방향이 보이게), 크기는 밝기로
+function fillArrows3D(buf, ref, mode) {
+  const scatter = mode !== 'layers';
+  const spacing = scatter ? (2 * SPACE_HALF) / Math.cbrt(buf.length / 6) : arrowLayout().spacing;
+  const n = buf.length / 6;
+  shaftMesh = growGlowMesh(shaftMesh, n); headMesh = growGlowMesh(headMesh, n);
+  const cs = shaftMesh.geometry.getAttribute('aCol'), ch = headMesh.geometry.getAttribute('aCol');
+  const p = new THREE.Vector3(), d = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1), m4 = new THREE.Matrix4(), c = [0, 0, 0];
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    p.set(buf[6 * i], buf[6 * i + 1], buf[6 * i + 2]);
+    d.set(buf[6 * i + 3], buf[6 * i + 4], buf[6 * i + 5]);
+    const m = d.length();
+    const t = magT(m, ref);
+    if (t <= 0) continue;
+    const L = scatter ? spacing * 0.85 * Math.min(1, m / ref) : spacing * 0.8 * (0.5 + 0.5 * t);
+    if (scatter && L < 0.05) continue; // 너무 짧으면 화살표가 아니라 점으로 보인다
+    d.multiplyScalar(1 / m);
+    q.setFromUnitVectors(z, d);
+    const head = L * 0.32, w = L * 0.045;
+    const base = p.clone().addScaledVector(d, -L / 2);
+    s.set(w, w, L - head); m4.compose(base, q, s); shaftMesh.setMatrixAt(k, m4);
+    s.set(w * 3, w * 3, head); m4.compose(base.addScaledVector(d, L - head), q, s); headMesh.setMatrixAt(k, m4);
+    ramp(A_STOPS, scatter ? t : 0.15 + 0.85 * t, c);
+    cs.setXYZW(k, c[0], c[1], c[2], 1); ch.setXYZW(k, c[0], c[1], c[2], 1);
+    k++;
+  }
+  shaftMesh.count = headMesh.count = k;
+  for (const mm of [shaftMesh, headMesh]) mm.instanceMatrix.needsUpdate = true;
+  cs.needsUpdate = ch.needsUpdate = true;
+}
+
+function arrowLayout() {
+  const S = state.space, n = isSmall ? 9 : 13, half = 2.2;
+  const zs = [];
+  for (let i = 0; i < S.layers; i++) zs.push(S.layers === 1 ? 0 : -S.layerSpan + (2 * S.layerSpan * i) / (S.layers - 1));
+  return { n, half, zs, spacing: (2 * half) / n };
+}
+
+function renderSpace() {
+  const S = state.space, R = spaceRes;
+  const on = state.view === 'space';
+  spaceGroup.visible = on;
+  if (!R || !R.A) { aTubes.count = bTubes.count = flowMesh.count = shaftMesh.count = headMesh.count = 0; updateSpaceLegend(); return; }
+  aTubes = fillTubes(aTubes, R.A, A_STOPS, 0.004, 0.018, 0.05);
+  aTubes.visible = S.aLines;
+  buildFlow(R.A);
+  flowMesh.visible = S.aFlow;
+  if (R.B && S.bLines) { bTubes = fillTubes(bTubes, R.B, B_STOPS, 0.006, 0.02, 0.25); bTubes.visible = true; } else bTubes.visible = false;
+  if (R.arrows && S.aArrows) { fillArrows3D(R.arrows, R.A.ref, R.arrowMode); shaftMesh.visible = headMesh.visible = true; } else shaftMesh.visible = headMesh.visible = false;
+  updateFlow(0);
+  updateSpaceLegend();
+}
+
+function updateSpaceLegend() {
+  const el = document.getElementById('space-legend');
+  const R = spaceRes, S = state.space;
+  if (!R || !R.A) { el.innerHTML = ''; return; }
+  const rows = [];
+  rows.push(`<div class="sl-title">A 공간 분포 <span class="dim">(쿨롱 게이지${state.hills.length ? ' + 게이지 붓 λ' : ''})</span></div>`);
+  rows.push(`<div class="sl-bar"></div><div class="sl-ticks"><span>${fmt(R.A.ref * 10 ** -SPACE_DECADES)}</span><span>${fmt(R.A.ref * 10 ** (-SPACE_DECADES / 2))}</span><span>${fmt(R.A.ref)}</span></div>`);
+  rows.push('<div class="small">선의 밝기·굵기 = |A| (로그 척도)</div>');
+  if (S.aFlow) rows.push('<div class="small">흐르는 빛 = A 방향, 빠를수록 |A|가 큼</div>');
+  if (S.aArrows && S.arrowMode !== 'layers') rows.push('<div class="small">화살표: 공간에 흩뿌림, 길이 ∝ |A| (최대값에서 자름)</div>');
+  else if (S.aArrows) rows.push(`<div class="small">화살표: 수평 층 ${S.layers}장 (z = ${arrowLayout().zs.map((v) => v.toFixed(1)).join(', ')}), 밝기 = |A|</div>`);
+  if (S.bLines) rows.push(`<div class="small"><span class="sw sw-b"></span>B 자기력선${R.B && R.B.off.length > 1 ? '' : ' (이 범위에 없음)'}</div>`);
+  if (R.shift && Math.hypot(...R.shift) > 1e-3 * R.A.ref) rows.push(`<div class="small dim">큰 상수 A₀ = (${R.shift.map((x) => x.toFixed(1)).join(', ')})를 뺌: 상수는 게이지(λ = A₀·r), B와 무관</div>`);
+  rows.push(`<div class="small dim">유선 ${R.A.off.length - 1}개 · 계산 ${R.ms.toFixed(0)} ms</div>`);
+  el.innerHTML = rows.join('');
+}
+
+function requestSpace() {
+  const S = state.space;
+  const dens = spaceDensity[S.density];
+  pool.requestSpace({
+    half: SPACE_HALF,
+    dsepA: dens.dsepA * (isSmall ? 1.25 : 1), maxA: isSmall ? Math.round(dens.maxA * 0.6) : dens.maxA,
+    wantB: S.bLines, dsepB: 0.3, maxB: 40,
+    arrowMode: S.arrowMode,
+    arrowsN: S.aArrows ? (S.arrowMode === 'layers' ? arrowLayout().n : (isSmall ? 7 : 10)) : 0, arrowHalf: arrowLayout().half, arrowZs: arrowLayout().zs,
+    seedGrid: isSmall ? 12 : 16,
+    shiftA: PRESETS[state.presetIndex].key === 'parallel',
+  });
+}
+
+function setView(v) {
+  state.view = v;
+  document.body.classList.toggle('space-view', v === 'space');
+  sectionGroup.visible = v === 'section';
+  spaceGroup.visible = v === 'space';
+  buildLoop(); buildPath();
+  if (v === 'space') { setMode('view'); requestSpace(); } else requestSection();
+  syncViewUI();
 }
 
 // ---------------------------------------------------------------- 색 지도 (검정 배경용 대칭 로그)
@@ -843,6 +1164,21 @@ class FieldPool {
     this.pathBusy = false;
     this.pathPending = null;
     this.onPaths = null;
+    // 공간 보기 계산은 마지막 워커가 맡는다 (같은 방식: 가장 최신 요청만)
+    this.spaceBusy = false;
+    this.spacePending = null;
+    this.onSpace = null;
+  }
+  requestSpace(job) {
+    this.spacePending = job;
+    if (!this.spaceBusy) this.dispatchSpace();
+  }
+  dispatchSpace() {
+    const job = this.spacePending;
+    this.spacePending = null;
+    if (!job) return;
+    this.spaceBusy = true;
+    this.workers[this.workers.length - 1].postMessage({ type: 'space', id: this.nextId++, eps: EPS, ...job });
   }
   setWires(segs, sols) {
     for (const w of this.workers) w.postMessage({ type: 'wires', segs, sols, eps: EPS });
@@ -885,6 +1221,12 @@ class FieldPool {
     }
   }
   onPart(msg) {
+    if (msg.type === 'space') {
+      this.spaceBusy = false;
+      if (this.onSpace && !this.spacePending) this.onSpace(msg);
+      this.dispatchSpace();
+      return;
+    }
     if (msg.type === 'paths') {
       this.pathBusy = false;
       if (this.onPaths) this.onPaths(msg);
@@ -917,6 +1259,7 @@ pool.onResult = (res) => {
   updateNumbers(); // 단면이 바뀌면 "단면 밖 언덕" 수도 바뀐다
 };
 pool.onPaths = (res) => { pathRes = res; updateNumbers(); };
+pool.onSpace = (res) => { spaceRes = res; renderSpace(); };
 
 // 슬라이더를 끄는 동안 계산이 느리면 격자를 반으로 줄여 따라가고, 손을 떼면 원래 격자로.
 // 발산 레이어나 수치 회전 검증이 켜져 있으면 수치 미분도 같이 (점마다 A′ 6번 더).
@@ -953,6 +1296,7 @@ function loadPreset(index, { keepView = true } = {}) {
   buildLoop(); buildPath();
   syncUI();
   requestSection();
+  if (state.view === 'space') requestSpace();
   pathRes = null;
   requestPaths();
   if (!keepView) flyTo(HOME.pos, HOME.target);
@@ -1026,6 +1370,7 @@ const clampBox = (p) => p.map((x) => THREE.MathUtils.clamp(x, -3, 3));
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (state.view === 'space') return; // 공간 보기에는 끌 손잡이가 없다 (드래그 = 카메라)
   setPointer(e);
   raycaster.setFromCamera(pointer, camera);
   dragging = null;
@@ -1184,6 +1529,7 @@ function gaugeChanged(interactive = false) {
   requestSection(interactive);
   requestPaths();
   updateNumbers();
+  if (state.view === 'space') requestSpace();
 }
 function resetGauge() {
   if (!state.hills.length) return;
@@ -1293,6 +1639,7 @@ function reloadWiresOnly() {
   buildWires(wires);
   requestSection();
   requestPaths();
+  if (state.view === 'space') requestSpace();
 }
 
 const PLANES = { xy: SECTION_XY, yz: SECTION_YZ, zx: SECTION_ZX };
@@ -1477,11 +1824,41 @@ function syncUI() {
   syncToolUI();
 }
 
+// ---- 보기 전환, 공간 보기 패널
+document.querySelectorAll('[data-viewmode]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.viewmode)));
+function setSpaceOpt(key, val) {
+  state.space[key] = val;
+  syncViewUI();
+  const needCalc = (key === 'bLines' && val && !(spaceRes && spaceRes.B)) || (key === 'aArrows' && val && !(spaceRes && spaceRes.arrows)) || key === 'density' || key === 'layers' || key === 'layerSpan' || key === 'arrowMode';
+  if (needCalc) requestSpace(); else renderSpace();
+}
+for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) {
+  $(`sp-${key}`).addEventListener('change', (e) => setSpaceOpt(key, e.target.checked));
+}
+$('sp-density').addEventListener('input', (e) => setSpaceOpt('density', parseInt(e.target.value, 10)));
+$('sp-lineop').addEventListener('input', (e) => { state.space.lineOpacity = lineOpacityU.value = parseFloat(e.target.value); syncViewUI(); });
+$('sp-arrowop').addEventListener('input', (e) => { state.space.arrowOpacity = arrowOpacityU.value = parseFloat(e.target.value); syncViewUI(); });
+document.querySelectorAll('[data-arrowmode]').forEach((b) => b.addEventListener('click', () => setSpaceOpt('arrowMode', b.dataset.arrowmode)));
+$('sp-layers').addEventListener('input', (e) => setSpaceOpt('layers', parseInt(e.target.value, 10)));
+$('sp-span').addEventListener('input', (e) => setSpaceOpt('layerSpan', parseFloat(e.target.value)));
+function syncViewUI() {
+  document.querySelectorAll('[data-viewmode]').forEach((b) => b.classList.toggle('active', b.dataset.viewmode === state.view));
+  for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) $(`sp-${key}`).checked = state.space[key];
+  $('sp-density').value = state.space.density;
+  $('sp-lineop').value = state.space.lineOpacity; $('v-lineop').textContent = state.space.lineOpacity.toFixed(2);
+  $('sp-arrowop').value = state.space.arrowOpacity; $('v-arrowop').textContent = state.space.arrowOpacity.toFixed(2);
+  $('sp-layers').value = state.space.layers; $('v-layers').textContent = `${state.space.layers}장`;
+  $('sp-span').value = state.space.layerSpan; $('v-span').textContent = `±${state.space.layerSpan.toFixed(1)}`;
+  $('arrow-opts').style.display = state.space.aArrows ? '' : 'none';
+  $('layer-opts').style.display = state.space.arrowMode === 'layers' ? '' : 'none';
+  document.querySelectorAll('[data-arrowmode]').forEach((b) => b.classList.toggle('active', b.dataset.arrowmode === state.space.arrowMode));
+  $('v-density').textContent = ['', '성기게', '보통', '촘촘히'][state.space.density];
+}
+
 // ---------------------------------------------------------------- 아직 없는 기능 안내
 // 설계서 6.2의 단축키 중 아직 만들지 않은 것은 눌렀을 때 어느 단계 예정인지 알려 준다 (STATUS.md와 맞춘다).
 const PLANNED_KEYS = {
   '5': '샌드박스 프리셋: M6 예정',
-  s: '공간 모드: M5 예정',
   l: '등고선 그리기: M4b 예정',
   enter: '재생/정지 (시험 전하): M8 예정',
 };
@@ -1508,6 +1885,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'i') setCurrentAnim(!state.currentAnim);
   else if (k === ' ') { setMode(state.mode === 'view' ? 'edit' : 'view'); e.preventDefault(); }
   else if (k === 'c') resetGauge();
+  else if (k === 's') setView(state.view === 'space' ? 'section' : 'space');
+  else if (k === 'b') setSpaceOpt('bLines', !state.space.bLines);
   else if (k === 'u') undoStroke();
   else if (PLANNED_KEYS[k]) { toast(PLANNED_KEYS[k]); if (k === ' ') e.preventDefault(); }
   else if (k === 'z') setPlane('xy');
@@ -1544,11 +1923,13 @@ renderer.setAnimationLoop(() => {
   }
   controls.update();
   updateDots(dt);
+  if (state.view === 'space') updateFlow(dt);
   renderer.render(scene, camera);
 });
 
 // ---------------------------------------------------------------- 시작
 if (isSmall) togglePanel(true); else togglePanel(false);
+setView(state.view);
 loadPreset(0);
 
 // 서비스 워커: 첫 접속 뒤로는 파일을 기기에 두고 쓴다 (서버 부하 최소화). https 또는 localhost에서만 동작.
@@ -1567,4 +1948,4 @@ if ('serviceWorker' in navigator && window.isSecureContext && !location.search.i
 }
 
 // 디버그·테스트용
-window.__vv = { get dirMesh() { return dirMesh; }, get pathRes() { return pathRes; }, get fieldStats() { return fieldStats; }, setMode, setTool, stamp, gaugeChanged, requestPaths, loopChanged, pathChanged, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
+window.__vv = { setView, setSpaceOpt, get spaceRes() { return spaceRes; }, get dirMesh() { return dirMesh; }, get pathRes() { return pathRes; }, get fieldStats() { return fieldStats; }, setMode, setTool, stamp, gaugeChanged, requestPaths, loopChanged, pathChanged, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };

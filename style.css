@@ -115,3 +115,17 @@ body.present #numbers { font-size: 1.05em; }
 #mode-badge { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 5px; background: #5c3a1d; border: 1px solid #ffb060; color: #ffd9a8; }
 #mode-badge[hidden] { display: none; }
 #numbers .warn { color: #ffcf6a; max-width: 380px; }
+
+/* 공간 보기 (A만 3D로) */
+.space-only { display: none; }
+body.space-view .space-only { display: block; }
+body.space-view .section-only,
+body.space-view #legend,
+body.space-view #numbers,
+body.space-view #mode-badge { display: none !important; }
+#space-legend { left: 14px; bottom: 14px; max-width: 320px; display: none; }
+body.space-view #space-legend { display: block; }
+.sl-title { font-weight: 600; margin-bottom: 4px; }
+.sl-bar { width: 200px; height: 12px; border: 1px solid #444;
+  background: linear-gradient(90deg, rgba(26,31,115,0.12), #2666ff 45%, #59d9ff 80%, #f2ffff); }
+.sl-ticks { width: 200px; display: flex; justify-content: space-between; font-size: 0.78em; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
