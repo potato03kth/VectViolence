@@ -102,6 +102,7 @@ export const PRESETS = [
     },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },
+    wireOpacity: 0.4, // 고리가 많아 단면을 가리기 쉬워 처음엔 흐리게 (슬라이더로 조절)
   },
   {
     key: 'helmholtz',

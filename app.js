@@ -31,6 +31,7 @@ const state = {
   section: { ...SECTION_XY },
   layers: { aArrow: false, bArrow: true, color: 'An', plane: true },
   grid: isSmall ? 40 : 60,
+  wireOpacity: 1,     // 도선 불투명도 (슬라이더). 무한장 솔레노이드는 처음 0.4
   currentAnim: true, // 전류 흐름 애니메이션 (끄면 고정 방향 화살표)
 };
 
@@ -83,6 +84,14 @@ const dotMat = new THREE.MeshBasicMaterial({ color: 0xfff1b0, transparent: true,
 const dirGeo = new THREE.ConeGeometry(0.04, 0.1, 10).rotateX(Math.PI / 2);
 const dirMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.85 });
 let dirMesh = null;
+// 도선·전류 표시는 단면과 화살표 다음에 그린다(renderOrder 3): 반투명이어도 화살표에 덮이지 않고 그 위에 겹쳐 보인다.
+// 단면 아래(뒤)에 있는 도선은 색 단면이 쓰는 깊이에 가려진다.
+function applyWireOpacity() {
+  const a = state.wireOpacity;
+  wireMat.transparent = a < 1; wireMat.opacity = a; wireMat.depthWrite = a >= 1; wireMat.needsUpdate = true;
+  dotMat.opacity = 0.6 * Math.max(0.4, a);
+  dirMat.opacity = Math.max(0.5, a);
+}
 let wireMesh = null, dotMesh = null;
 let dotPaths = []; // { pts: Float32Array(3n), cum: Float32Array(n), length, closed, I, count }
 let dotPhase = 0;
@@ -111,10 +120,7 @@ function buildWires(wires) {
   if (dotMesh) { wireGroup.remove(dotMesh); dotMesh.dispose(); }
   // 그리기 전용 도선(무한장 솔레노이드의 고리)은 반투명하게: 안쪽 단면이 가려지지 않게
   if (dirMesh) { wireGroup.remove(dirMesh); dirMesh.dispose(); }
-  const ghost = wires.length > 0 && wires.every((w) => w.displayOnly);
-  wireMat.transparent = ghost; wireMat.opacity = ghost ? 0.5 : 1; wireMat.depthWrite = true; // 반투명이어도 깊이를 써서 앞에 있는 도선이 뒤의 화살표에 덮이지 않게 wireMat.needsUpdate = true;
-  dotMat.opacity = ghost ? 0.3 : 0.6;
-  dirMat.opacity = ghost ? 0.8 : 0.9;
+  applyWireOpacity();
 
   // 화면 상자 안의 조각을 이어 붙여 경로를 만든다.
   const pieces = [];
@@ -166,6 +172,7 @@ function buildWires(wires) {
     wireMesh.setMatrixAt(i, mtx);
   });
   wireMesh.instanceMatrix.needsUpdate = true;
+  wireMesh.renderOrder = 3;
   wireGroup.add(wireMesh);
 
   let nDots = 0;
@@ -173,6 +180,7 @@ function buildWires(wires) {
   dotMesh = new THREE.InstancedMesh(dotGeo, dotMat, Math.max(1, nDots));
   dotMesh.count = nDots;
   dotMesh.frustumCulled = false;
+  dotMesh.renderOrder = 3;
   wireGroup.add(dotMesh);
   updateDots(0);
 
@@ -195,6 +203,7 @@ function buildWires(wires) {
     dirMesh.setMatrixAt(i, m4);
   });
   dirMesh.instanceMatrix.needsUpdate = true;
+  dirMesh.renderOrder = 3;
   wireGroup.add(dirMesh);
   applyCurrentStyle();
 }
@@ -277,7 +286,7 @@ scene.add(sectionGroup);
 const MAX_GRID = 100;
 let colorTex = null;
 const colorMat = new THREE.MeshBasicMaterial({
-  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false,
+  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: true, // 깊이를 써서 단면 뒤 도선을 가린다
 });
 const colorMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), colorMat);
 colorMesh.renderOrder = 1;
@@ -661,6 +670,8 @@ function loadPreset(index, { keepView = true } = {}) {
   pool.setWires(segs, sols);
   buildWires(wires);
   state.section = { ...p.section };
+  state.wireOpacity = p.wireOpacity ?? 1;
+  applyWireOpacity();
   if (scaleLock) { scaleLock = null; $('l-lock').checked = false; }
   state.layers = { ...state.layers, ...p.layers };
   syncUI();
@@ -804,6 +815,11 @@ for (const key of ['aArrow', 'bArrow']) {
   $(`l-${key}`).addEventListener('change', (e) => { state.layers[key] = e.target.checked; renderField(); });
 }
 $('l-plane').addEventListener('change', (e) => { state.layers.plane = e.target.checked; applyPlaneVisibility(); });
+$('s-wire').addEventListener('input', (e) => {
+  state.wireOpacity = parseFloat(e.target.value);
+  $('v-wire').textContent = state.wireOpacity.toFixed(2);
+  applyWireOpacity();
+});
 function setCurrentAnim(on) {
   state.currentAnim = on;
   $('l-current').checked = on;
@@ -854,6 +870,7 @@ function syncUI() {
   $('l-bArrow').checked = state.layers.bArrow;
   $('l-plane').checked = state.layers.plane;
   $('l-current').checked = state.currentAnim;
+  $('s-wire').value = state.wireOpacity; $('v-wire').textContent = state.wireOpacity.toFixed(2);
   document.querySelectorAll('input[name=l-color]').forEach((r) => { r.checked = r.value === state.layers.color; });
   $('s-grid').value = state.grid; $('v-grid').textContent = state.grid;
   applyPlaneVisibility();
@@ -928,4 +945,4 @@ if ('serviceWorker' in navigator && window.isSecureContext && !location.search.i
 }
 
 // 디버그·테스트용
-window.__vv = { state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
+window.__vv = { get dirMesh() { return dirMesh; }, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
