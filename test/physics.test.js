@@ -86,10 +86,25 @@ test('ε 자르기는 도선 반지름 기준: 길이 2000 조각도 s ≫ ε에
   fieldA(segs, 0.05, 0, 0, o1);
   fieldA(segs, 0.5, 0, 0, o2);
   relClose(o2[2] - o1[2], -2 * Math.log(10), 1e-6, 'A 차');
-  // 자르기 경계 안쪽(ρ < ε)은 ρ = ε 값으로 고정
-  fieldA(segs, 1e-4, 0, 0, o1);
-  fieldA(segs, 1e-3, 0, 0, o2);
-  assert.ok(Math.abs(o1[2] - o2[2]) < 1e-12);
+});
+
+test('도선 안(ρ < ε): 고른 전류 모형, B = 2Iρ/ε², ∇×A = B, ρ = ε에서 연속', () => {
+  const eps = 1e-2, I = 1.5, h = 1e-5;
+  const segs = polylineToSegs([[0, 0, -1000], [0, 0, 1000]], I, false);
+  const o = new Float64Array(3), p = new Float64Array(3), m = new Float64Array(3);
+  for (const r of [0.002, 0.006, 0.0099, 0.0101, 0.03]) {
+    fieldB(segs, r, 0, 0, o, eps);
+    const expected = r < eps ? (2 * I * r) / (eps * eps) : (2 * I) / r;
+    relClose(o[1], expected, 1e-6, `B_φ at ρ=${r}`);
+    // 수치 회전: B_y = −∂A_z/∂x
+    fieldA(segs, r + h, 0, 0, p, eps);
+    fieldA(segs, r - h, 0, 0, m, eps);
+    relClose(-(p[2] - m[2]) / (2 * h), expected, 1e-4, `(∇×A)_y at ρ=${r}`);
+  }
+  // ρ = ε 양쪽에서 A 연속
+  fieldA(segs, eps * (1 - 1e-9), 0, 0, p, eps);
+  fieldA(segs, eps * (1 + 1e-9), 0, 0, m, eps);
+  assert.ok(Math.abs(p[2] - m[2]) < 1e-6);
 });
 
 test('ε 자르기: 도선 위에서도 유한값', () => {

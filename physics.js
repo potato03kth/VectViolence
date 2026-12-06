@@ -14,7 +14,9 @@ export const DEFAULT_EPS = 1e-3; // 도선 반지름 ε (3.1, 3.2의 자르기)
 //   ta = û·(r−a), tb = û·(r−b), ρ = |û×(r−a)| (장점에서 조각 직선까지 거리).
 // 이유 두 가지:
 //  (1) 긴 조각(길이 2000의 "무한 도선")에서 Ra+Rb−L ≈ ρ²/H 라 빼기에서 자릿수가 크게 날아간다.
-//  (2) 자르기를 3.2와 같은 기준(ρ < ε 이면 ε, 즉 도선 반지름)으로 맞춘다.
+//  (2) 자르기를 3.2와 같은 기준(ρ < ε, 즉 도선 반지름)으로 맞춘다. 도선 안에서는
+//      반지름 ε 도선에 전류가 고르게 흐르는 모형을 쓰고, A와 B가 같은 모형을 따르게 해서
+//      도선 안에서도 ∇×A = B가 성립한다(테스트 참고).
 //      설계서 원안 "Ra+Rb−L < ε 이면 ε"는 길이 L 조각에서 실제 거리 ρ ≈ √(εL/2)까지 잘라 버린다
 //      (L=2000, ε=1e−3이면 ρ ≈ 1까지 A가 틀어짐).
 // 모든 조각의 합을 out[0..2]에 쓴다. 할당 없음.
@@ -35,17 +37,27 @@ export function fieldA(segs, x, y, z, out, eps = DEFAULT_EPS) {
     const cx = uy * dz - uz * dy;
     const cy = uz * dx - ux * dz;
     const cz = ux * dy - uy * dx;
-    let rho2 = cx * cx + cy * cy + cz * cz;
-    if (rho2 < eps2) rho2 = eps2;
-    const rho = Math.sqrt(rho2);
-    const f = I * (Math.asinh(ta / rho) - Math.asinh(tb / rho));
+    const rho2true = cx * cx + cy * cy + cz * cz;
+    let f;
+    if (rho2true >= eps2) {
+      const rho = Math.sqrt(rho2true);
+      f = I * (Math.asinh(ta / rho) - Math.asinh(tb / rho));
+    } else {
+      // 도선 안(ρ < ε): 반지름 ε 도선에 전류가 고르게 흐르는 모형. ρ = ε 값에
+      // I·g·(1 − ρ²/ε²)/2 를 더해 ∇×A가 fieldB의 안쪽 값과 맞게 한다.
+      const Ra = Math.sqrt(ta * ta + rho2true), Rb = Math.sqrt(tb * tb + rho2true);
+      const g = (Ra > 0 ? ta / Ra : 0) - (Rb > 0 ? tb / Rb : 0);
+      f = I * (Math.asinh(ta / eps) - Math.asinh(tb / eps) + 0.5 * g * (1 - rho2true / eps2));
+    }
     Ax += f * ux; Ay += f * uy; Az += f * uz;
   }
   out[0] = Ax; out[1] = Ay; out[2] = Az;
   return out;
 }
 
-// 3.2: B = I (û×d)/ρ² · (û·(r−a)/Ra − û·(r−b)/Rb), d = r − a, ρ < ε 이면 ε로 대체.
+// 3.2: B = I (û×d)/ρ² · (û·(r−a)/Ra − û·(r−b)/Rb), d = r − a.
+// ρ < ε(도선 안)이면 분모 ρ²만 ε²로 바꾸고 분자 û×d는 그대로 둔다. 그러면 |B|가 ρ에 비례해
+// 반지름 ε 도선에 전류가 고르게 흐를 때의 안쪽 장(긴 도선에서 2Iρ/ε²)이 된다.
 export function fieldB(segs, x, y, z, out, eps = DEFAULT_EPS) {
   let Bx = 0, By = 0, Bz = 0;
   const eps2 = eps * eps;
@@ -96,15 +108,17 @@ export function fieldAB(segs, x, y, z, out, eps = DEFAULT_EPS) {
     const cx = uy * dz - uz * dy;
     const cy = uz * dx - ux * dz;
     const cz = ux * dy - uy * dx;
-    const rr = cx * cx + cy * cy;
-    const rho2true = rr + cz * cz;
-    const rho2 = rho2true < eps2 ? eps2 : rho2true;
+    const rho2true = cx * cx + cy * cy + cz * cz;
+    const inside = rho2true < eps2;
+    const rho2 = inside ? eps2 : rho2true;
     const rho = Math.sqrt(rho2);
-    const fA = I * (Math.asinh(ta / rho) - Math.asinh(tb / rho));
-    Ax += fA * ux; Ay += fA * uy; Az += fA * uz;
     const Ra = Math.sqrt(ta * ta + rho2true);
     const Rb = Math.sqrt(tb * tb + rho2true);
-    const fB = I * ((Ra > 0 ? ta / Ra : 0) - (Rb > 0 ? tb / Rb : 0)) / rho2;
+    const g = (Ra > 0 ? ta / Ra : 0) - (Rb > 0 ? tb / Rb : 0);
+    let fA = I * (Math.asinh(ta / rho) - Math.asinh(tb / rho));
+    if (inside) fA += 0.5 * I * g * (1 - rho2true / eps2);
+    Ax += fA * ux; Ay += fA * uy; Az += fA * uz;
+    const fB = I * g / rho2;
     Bx += fB * cx; By += fB * cy; Bz += fB * cz;
   }
   out[0] = Ax; out[1] = Ay; out[2] = Az;
