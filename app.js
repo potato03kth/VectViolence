@@ -14,7 +14,7 @@ const ARROW_DECADES = 2.5;   // 화살표 불투명도: 기준값 아래 몇 자
 const COLOR_DECADES = 3;     // 색: 대칭 로그 선형 구간 = vmax·10^-3
 const DOT_SPACING = 0.3;
 const DOT_RADIUS = 0.02;      // 도선 반지름(0.022)과 비슷하게: 화살표를 가리지 않게
-const DIR_SPACING = 0.6;      // 전류 방향 화살표 간격 (애니메이션을 껐을 때)
+const DIR_SPACING = 1.0;      // 전류 방향 화살표 간격 (애니메이션을 껐을 때)
 const DOT_SPEED = 0.6;       // 전류 1일 때 점의 속도 (장면 단위/초)
 const A_COLOR = new THREE.Color('#f2f2f2');
 const B_COLOR = new THREE.Color('#5dff7a');
@@ -80,7 +80,7 @@ cylGeo.rotateX(Math.PI / 2); // 축을 z로
 const dotGeo = new THREE.SphereGeometry(1, 10, 8);
 const dotMat = new THREE.MeshBasicMaterial({ color: 0xfff1b0, transparent: true, opacity: 0.6, depthWrite: false });
 // 전류 방향 화살표: 도선 위의 작은 원뿔, +z가 앞
-const dirGeo = new THREE.ConeGeometry(0.034, 0.1, 10).rotateX(Math.PI / 2);
+const dirGeo = new THREE.ConeGeometry(0.04, 0.1, 10).rotateX(Math.PI / 2);
 const dirMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.85 });
 let dirMesh = null;
 let wireMesh = null, dotMesh = null;
@@ -112,9 +112,9 @@ function buildWires(wires) {
   // 그리기 전용 도선(무한장 솔레노이드의 고리)은 반투명하게: 안쪽 단면이 가려지지 않게
   if (dirMesh) { wireGroup.remove(dirMesh); dirMesh.dispose(); }
   const ghost = wires.length > 0 && wires.every((w) => w.displayOnly);
-  wireMat.transparent = ghost; wireMat.opacity = ghost ? 0.28 : 1; wireMat.depthWrite = !ghost; wireMat.needsUpdate = true;
+  wireMat.transparent = ghost; wireMat.opacity = ghost ? 0.5 : 1; wireMat.depthWrite = true; // 반투명이어도 깊이를 써서 앞에 있는 도선이 뒤의 화살표에 덮이지 않게 wireMat.needsUpdate = true;
   dotMat.opacity = ghost ? 0.3 : 0.6;
-  dirMat.opacity = ghost ? 0.45 : 0.85;
+  dirMat.opacity = ghost ? 0.8 : 0.9;
 
   // 화면 상자 안의 조각을 이어 붙여 경로를 만든다.
   const pieces = [];
