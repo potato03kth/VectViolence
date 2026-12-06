@@ -1453,6 +1453,7 @@ function syncUI() {
   $('l-bArrow').checked = state.layers.bArrow;
   $('l-plane').checked = state.layers.plane;
   $('l-current').checked = state.currentAnim;
+  $('l-lock').checked = !!scaleLock; // 새로고침 때 브라우저가 체크 상태만 되살려 실제 상태와 어긋나지 않게
   $('s-wire').value = state.wireOpacity; $('v-wire').textContent = state.wireOpacity.toFixed(2);
   document.querySelectorAll('input[name=l-color]').forEach((r) => { r.checked = r.value === state.layers.color; });
   $('s-grid').value = state.grid; $('v-grid').textContent = state.grid;
