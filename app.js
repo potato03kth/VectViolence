@@ -86,9 +86,24 @@ const dirMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true,
 let dirMesh = null;
 // 도선·전류 표시는 단면과 화살표 다음에 그린다(renderOrder 3): 반투명이어도 화살표에 덮이지 않고 그 위에 겹쳐 보인다.
 // 단면 아래(뒤)에 있는 도선은 색 단면이 쓰는 깊이에 가려진다.
+// 카메라 바로 옆(NEAR_FADE 안)의 도선·전류 표시는 흐리게: 원근 때문에 화면을 크게 가리고 방향이 엉뚱해 보인다.
+const NEAR_FADE = [0.6, 1.6]; // 카메라에서의 거리: 이 안쪽은 투명 → 바깥쪽은 원래 불투명도
+function addNearFade(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', 'varying float vCamDist;\nvoid main() {')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvCamDist = -mvPosition.z;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void main() {', 'varying float vCamDist;\nvoid main() {')
+      .replace('#include <opaque_fragment>',
+        `#include <opaque_fragment>\ngl_FragColor.a *= smoothstep(${NEAR_FADE[0].toFixed(2)}, ${NEAR_FADE[1].toFixed(2)}, vCamDist);`);
+  };
+  mat.transparent = true;
+}
+addNearFade(wireMat); addNearFade(dotMat); addNearFade(dirMat);
 function applyWireOpacity() {
   const a = state.wireOpacity;
-  wireMat.transparent = a < 1; wireMat.opacity = a; wireMat.depthWrite = a >= 1; wireMat.needsUpdate = true;
+  wireMat.opacity = a; wireMat.depthWrite = false; wireMat.needsUpdate = true; // 흐려진 가까운 도선이 뒤를 가리지 않게 깊이는 쓰지 않는다
   dotMat.opacity = 0.6 * Math.max(0.4, a);
   dirMat.opacity = Math.max(0.5, a);
 }
