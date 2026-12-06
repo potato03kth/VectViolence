@@ -45,3 +45,8 @@ npm test
 `1`–`5` 프리셋(5 = 샌드박스) · `R` 처음 시점 · `P` 발표 보기 · `Q` 패널 접기 · `S` 공간/단면 · `O` 단면 겹쳐 보기 · `B` 자기력선 · `Space` 보기/편집 · `C` 쿨롱 게이지 · `U` 붓질 하나 지우기 · `L` 등고선 · `H` 값 읽기 · `Enter` 재생/정지 · `K` 척도 고정 · `I` 전류 애니메이션 · `Z`/`X`/`Y` 단면 xy/yz/zx
 
 폰(폭 700px 이하)은 오른쪽 아래 "☰ 조작"으로 아래 서랍을 엽니다. 한 손가락 회전(편집 상태에서는 도구), 두 손가락 확대·이동, 길게 누르기 = 값 읽기.
+
+## GitHub Pages 백업
+
+`.github/workflows/pages.yml`이 `main`에 올라올 때마다(또는 Actions 탭 "Pages 백업"에서 수동 실행) 테스트를 돌리고 앱 파일만 Pages에 올린다.
+처음 한 번만 저장소 **Settings → Pages → Source를 "GitHub Actions"**로 바꾼다. 주소는 `https://potato03kth.github.io/VectViolence/` (https라서 서비스 워커 캐시도 동작한다).
