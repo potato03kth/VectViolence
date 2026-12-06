@@ -129,3 +129,67 @@ body.space-view #space-legend { display: block; }
 .sl-bar { width: 200px; height: 12px; border: 1px solid #444;
   background: linear-gradient(90deg, rgba(26,31,115,0.12), #2666ff 45%, #59d9ff 80%, #f2ffff); }
 .sl-ticks { width: 200px; display: flex; justify-content: space-between; font-size: 0.78em; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+
+/* M4b: 값 읽기, 등고선 */
+.sw-c { background: #fff0b0; }
+.sw-c1 { background: #ffffff; height: 6px; }
+#probe {
+  z-index: 4; background: rgba(12, 14, 20, 0.88); border: 1px solid #3a4150; border-radius: 6px;
+  padding: 5px 9px; font-size: 0.85em; font-variant-numeric: tabular-nums; max-width: 420px; text-shadow: none;
+}
+#probe[hidden] { display: none; }
+#probe .pa b { color: #ffffff; }
+#probe .pb { color: #9dffb0; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+/* M5 나머지: 공간 보기 + 단면 겹쳐 보기 */
+body.space-view.overlay .section-only { display: block !important; }
+body.space-view.overlay #legend,
+body.space-view.overlay #numbers { display: block !important; }
+body.space-view.overlay #mode-badge:not([hidden]) { display: inline-block !important; }
+body.space-view.overlay #space-legend { left: auto; right: calc(var(--panel-w) + 16px); }
+body.space-view.overlay.panel-closed #space-legend,
+body.space-view.overlay.present #space-legend { right: 14px; }
+
+/* M7: 발표 보기 나가기 버튼, 폰 아래 서랍, 터치 */
+#present-off { display: none; position: fixed; top: 10px; right: 10px; z-index: 5; opacity: 0.55; }
+body.present #present-off { display: block; }
+#present-off:hover { opacity: 1; }
+@media (max-width: 700px) {
+  #panel {
+    top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 56vh; height: 56dvh;
+    border-left: none; border-top: 1px solid var(--line); border-radius: 12px 12px 0 0;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+  body.panel-closed #panel { transform: translateY(100%); }
+  #panel-toggle, body.panel-closed #panel-toggle {
+    top: auto; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 3;
+    padding: 8px 14px; background: rgba(35, 40, 51, 0.95);
+  }
+  body:not(.panel-closed) #panel-toggle { bottom: calc(56dvh + 8px); }
+  #info { top: 8px; left: 10px; right: 10px; }
+  #info-preset { font-size: 1.05em; }
+  #info-stats { display: none; }
+  #numbers { font-size: 0.85em; max-width: none; }
+  #legend, #space-legend { left: 8px; bottom: 8px; max-width: 62vw; font-size: 0.85em; }
+  #legend-bar, #legend-ticks { height: 110px !important; }
+  #legend-arrows div.rel { display: none; }
+  body:not(.panel-closed) #legend, body:not(.panel-closed) #space-legend { display: none !important; }
+  .sl-bar, .sl-ticks { width: 150px; }
+  #probe { font-size: 0.78em; max-width: 92vw; }
+}
+@media (pointer: coarse) {
+  button { padding: 7px 12px; }
+  label.chk { padding: 5px 0; }
+  input[type=range] { height: 26px; }
+}
+/* 발표 보기: 수치·범례 글자를 더 크게 */
+body.present #legend-arrows, body.present #space-legend { font-size: 1.05em; }
+body.present #probe { font-size: 1em; }
+
+/* M8: 시험 전하 */
+#charge-label { z-index: 3; color: #d9b8ff; font-size: 0.9em; white-space: nowrap; }
+#charge-label[hidden] { display: none; }
+#numbers .chg { color: #ffb4a8; }
+#numbers .imp { color: #ffd24a; }
+.sw-p { background: #ffd24a; }

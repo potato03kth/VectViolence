@@ -28,7 +28,7 @@ self.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'wires') {
     sc = makeScene({ segs: m.segs, sols: m.sols || new Float64Array(0), hills: sc.hills, eps: m.eps ?? sc.eps });
-    hasWires = true;
+    hasWires = m.segs.length > 0 || sc.sols.length > 0; // 샌드박스에서 도선을 다 지우면 장이 0
     return;
   }
   if (m.type === 'gauge') {
@@ -81,9 +81,20 @@ self.onmessage = (e) => {
       // 자기력선은 다른 선에 가까워져도 멈추지 않고(끊김 방지) 공 바깥 1.5배까지 따라간다. 바깥 부분은 그릴 때 흐려진다.
       if (m.wantB) res.B = packLines(traceLines(fieldFn(sc, 'B'), { half: m.half, dsep: m.dsepB, maxLines: m.maxB, seedGrid: m.seedGrid, seed: 5, stopNear: false, outer: m.half * 1.5 }));
       // 화살표 배치: 'scatter' 공간 전체 지터 격자 | 'layers' 수평 층 위 규칙 격자
-      if (m.arrowsN) res.arrows = m.arrowMode === 'layers'
-        ? layerSamples(fA, m.arrowHalf, m.arrowsN, m.arrowZs)
-        : jitterSamples(fA, m.half, m.arrowsN);
+      // 같은 시드라서 A와 B 화살표는 같은 점에 놓인다
+      const samples = (f) => (m.arrowMode === 'layers'
+        ? layerSamples(f, m.arrowHalf, m.arrowsN, m.arrowZs)
+        : jitterSamples(f, m.half, m.arrowsN));
+      if (m.arrowsN && m.arrowsA !== false) res.arrows = samples(fA);
+      if (m.arrowsN && m.arrowsB) {
+        res.arrowsB = samples(fieldFn(sc, 'B'));
+        // B 화살표 기준값: 점들의 |B| 95% 값 (B = 0인 곳이 대부분이면 0)
+        const mags = [];
+        for (let k = 0; k < res.arrowsB.length; k += 6) mags.push(Math.hypot(res.arrowsB[k + 3], res.arrowsB[k + 4], res.arrowsB[k + 5]));
+        mags.sort((a, b) => a - b);
+        res.refB = mags.length ? mags[Math.floor(0.95 * (mags.length - 1))] : 0;
+        if (!(res.refB > 1e-9)) res.refB = mags.length ? mags[mags.length - 1] : 0;
+      }
       res.arrowMode = m.arrowMode;
     }
     res.ms = performance.now() - t0;

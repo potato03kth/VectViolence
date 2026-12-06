@@ -1,5 +1,6 @@
 // presets.js — 프리셋 도선 형상 (설계서 4절). 프리셋은 도선 형상과 기본 단면·레이어만 정한다.
 // 도선: { points: [[x,y,z], ...], closed: true, I }  (닫힌 고리만 쓴다: 3.5 전류 보존 규칙)
+import { loopBasis } from './physics.js';
 
 export const SEG_STRIDE = 7;
 
@@ -52,6 +53,33 @@ function longWire(x, I, H = 1000, far = 4000) {
 export const SECTION_XY = { theta: 0, phi: 0, offset: 0 };
 export const SECTION_YZ = { theta: 90, phi: 0, offset: 0 };
 export const SECTION_ZX = { theta: 90, phi: 90, offset: 0 };
+
+// ---------------------------------------------------------------- 샌드박스 도형 도선 (4절, M6)
+// 도형: { type: 'ellipse' | 'rect' | 'line', c: [x,y,z], a, b, theta, phi, I }
+//   theta, phi(도) = 고리 법선(직선 도선은 도선 방향). 고리 도구·단면과 같은 약속(physics.js loopBasis).
+//   ellipse: 반지름 a(u 방향), b(v 방향).  rect: 가로 2a × 세로 2b.  전류는 법선 둘레 오른손 방향이 +.
+//   line: c를 지나 법선 방향으로 뻗은 아주 긴 직선. 먼 곳(u 방향)에서 되돌아와 닫는다(3.5).
+export const SANDBOX_DEFAULT = [
+  { type: 'ellipse', c: [0, 0, 0], a: 1, b: 0.6, theta: 0, phi: 0, I: 1 },
+  { type: 'line', c: [1.7, 0, 0], a: 1, b: 1, theta: 0, phi: 0, I: 1 },
+];
+export function sandboxWire(sh, nEllipse = 64) {
+  const { n, u, v } = loopBasis(sh);
+  const at = (p, q, r = 0) => [0, 1, 2].map((k) => sh.c[k] + p * u[k] + q * v[k] + r * n[k]);
+  if (sh.type === 'line') {
+    const H = 1000, far = 4000;
+    return { points: [at(0, 0, -H), at(0, 0, H), at(far, 0, H), at(far, 0, -H)], closed: true, I: sh.I };
+  }
+  if (sh.type === 'rect') {
+    return { points: [at(sh.a, -sh.b), at(sh.a, sh.b), at(-sh.a, sh.b), at(-sh.a, -sh.b)], closed: true, I: sh.I };
+  }
+  const points = [];
+  for (let k = 0; k < nEllipse; k++) {
+    const t = (2 * Math.PI * k) / nEllipse;
+    points.push(at(sh.a * Math.cos(t), sh.b * Math.sin(t)));
+  }
+  return { points, closed: true, I: sh.I };
+}
 
 export const PRESETS = [
   {
@@ -114,5 +142,13 @@ export const PRESETS = [
     build() { return [ring(1, -0.5, 64, 1), ring(1, 0.5, 64, 1)]; },
     section: SECTION_ZX,
     layers: { aArrow: false, bArrow: true, color: 'none' },
+  },
+  {
+    key: 'sandbox',
+    name: '샌드박스',
+    // 사용자가 놓은 도형 도선 (state.options.sandbox). 프리셋을 오가도 목록은 남는다.
+    build(opt) { return (opt.sandbox || SANDBOX_DEFAULT).map((sh) => sandboxWire(sh)); },
+    section: SECTION_XY,
+    layers: { aArrow: true, bArrow: false, color: 'Bn' },
   },
 ];

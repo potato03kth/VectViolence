@@ -1,0 +1,47 @@
+# GitHub Pages 백업 배포 (설계서 10절: 파이가 죽거나 막혀도 시연이 산다).
+# main에 올라오면(또는 Actions 탭에서 수동 실행) 테스트를 돌리고, 앱 파일만 골라 Pages에 올린다.
+# 처음 한 번: 저장소 Settings → Pages → Source를 "GitHub Actions"로.
+name: Pages 백업
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 테스트 (sw.js VERSION 포함)
+        run: npm test
+      - name: 앱 파일만 모으기 (sw.js가 미리 받는 목록 + sw.js)
+        run: |
+          mkdir -p _site/vendor
+          node -e "import('./tools/stamp.mjs').then(({ swFiles }) => { const fs = require('fs'); for (const f of swFiles(fs.readFileSync('sw.js', 'utf8'))) if (f !== './') console.log(f); })" > files.txt
+          cat files.txt
+          while read -r f; do cp "$f" "_site/$f"; done < files.txt
+          cp sw.js _site/
+          cp vendor/three.LICENSE _site/vendor/
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
