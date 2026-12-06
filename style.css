@@ -129,3 +129,15 @@ body.space-view #space-legend { display: block; }
 .sl-bar { width: 200px; height: 12px; border: 1px solid #444;
   background: linear-gradient(90deg, rgba(26,31,115,0.12), #2666ff 45%, #59d9ff 80%, #f2ffff); }
 .sl-ticks { width: 200px; display: flex; justify-content: space-between; font-size: 0.78em; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+
+/* M4b: 값 읽기, 등고선 */
+.sw-c { background: #fff0b0; }
+.sw-c1 { background: #ffffff; height: 6px; }
+#probe {
+  z-index: 4; background: rgba(12, 14, 20, 0.88); border: 1px solid #3a4150; border-radius: 6px;
+  padding: 5px 9px; font-size: 0.85em; font-variant-numeric: tabular-nums; max-width: 420px; text-shadow: none;
+}
+#probe[hidden] { display: none; }
+#probe .pa b { color: #ffffff; }
+#probe .pb { color: #9dffb0; }
+button:disabled { opacity: 0.45; cursor: default; }

@@ -105,6 +105,17 @@
     <label class="chk"><input type="radio" name="l-color" value="An"> A 수직성분 A<sub>n</sub></label>
     <label class="chk"><input type="radio" name="l-color" value="Bn"> B 수직성분 B<sub>n</sub></label>
     <label class="chk"><input type="radio" name="l-color" value="div"> 발산 ∇·A′ (게이지 붓 자국)</label>
+    <div class="dim small">A<sub>n</sub> 등고선 (A′의 단면 수직성분, 3.10)</div>
+    <label class="chk"><input type="checkbox" id="l-contour"> <span class="sw sw-c"></span>등고선 그리기 (같은 값 간격) <kbd>L</kbd></label>
+    <label class="slider">등고선 칸 수 (간격 = 값 범위 / 칸 수) <span id="v-cn"></span>
+      <input type="range" id="s-cn" min="4" max="60" step="1"></label>
+    <label class="slider">등고선 불투명도 <span id="v-cop"></span>
+      <input type="range" id="s-cop" min="0.1" max="1" step="0.05"></label>
+    <div class="btn-row">
+      <button data-tool="contour" title="편집 상태에서 단면을 누르면 그 점을 지나는 등고선 한 줄"><span class="sw sw-c1"></span>등고선 한 줄 긋기</button>
+      <button id="contour-clear">한 줄 지우기</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="l-probe"> 값 읽기 (마우스를 단면 위에 · 폰은 길게 누르기) <kbd>H</kbd></label>
     <label class="chk"><input type="checkbox" id="l-lock"> 색·밝기 척도 고정 <kbd>K</kbd></label>
     <div class="dim small">끄면 단면마다 최대값에 맞춰 다시 칠합니다. 켜면 단면을 기울이거나 옮길 때 값이 실제로 커지고 작아지는 게 보입니다.</div>
     <label class="chk"><input type="checkbox" id="l-plane"> 단면 테두리와 손잡이</label>
@@ -129,6 +140,7 @@
       <button data-tool="brush">게이지 붓</button>
       <button data-tool="loop">고리</button>
       <button data-tool="path">열린 경로</button>
+      <button data-tool="contour">등고선 한 줄</button>
     </div>
     <div class="dim small" id="tool-hint"></div>
     <div class="tool-opts" data-for="brush">
@@ -173,6 +185,9 @@
       </div>
       <div class="dim small">편집 상태에서 단면 위를 누른 채 끌면 시작점→끝점 직선이 생깁니다. 분홍 공(시작·끝)과 가운데 공(휘기)을 끌어 고칩니다.</div>
     </div>
+    <div class="tool-opts" data-for="contour">
+      <div class="dim small">누른 점을 지나는 A<sub>n</sub> 등고선 한 줄(굵은 흰 선). 같은 값의 곡선이 여러 조각이면 그 점을 지나는 조각만 긋습니다. 단면을 옮기면 단면 위 같은 자리에서 다시 긋습니다. 지우기는 레이어의 "한 줄 지우기".</div>
+    </div>
     <label class="chk"><input type="checkbox" id="l-curlcheck"> 수치 회전 검증 (∇×A′ 와 B 비교)</label>
     <div class="dim small">켜면 단면 점마다 A′를 6번 더 계산합니다(느려짐). 결과는 왼쪽 위.</div>
   </section>
@@ -198,7 +213,6 @@
       <summary><h2>아직 없는 기능</h2></summary>
       <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
       <ul class="small">
-        <li>호버 값 읽기, A<sub>n</sub> 등고선 <b>M4b</b></li>
         <li>공간 보기의 게이지 붓·경로 도구, 발표 보기 굵기 <b>M5 나머지</b></li>
         <li>샌드박스 (도선 추가) <b>M6</b></li>
         <li>폰 화면(아래 서랍, 터치), 발표 보기 마무리 <b>M7</b></li>
@@ -211,12 +225,13 @@
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
-    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>L</kbd> 등고선 · <kbd>H</kbd> 값 읽기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>
 
 <div id="toast" hidden></div>
+<div id="probe" class="hud" hidden></div>
 
 <div id="fallback" hidden>
   이 브라우저에서 WebGL 또는 모듈 워커를 쓸 수 없습니다. 최신 Chrome, Edge, Safari, Firefox로 열어 주세요.
