@@ -64,6 +64,7 @@ export function jitterSamples(f, half, n, seed = 7, jitter = 0.35) {
 export function traceLines(f, {
   half = 2.4, dsep = 0.35, maxLines = 120, h = 0.04, maxSteps = 900,
   minRel = 3e-3, seedGrid = 16, seed = 11, avoid = null, sepPow = 0.5, sepMax = 3.5,
+  stopNear = true, outer = half,
 } = {}) {
   const R = rng(seed), v = new Float64Array(3);
   // 1) 후보 씨앗과 세기
@@ -116,7 +117,7 @@ export function traceLines(f, {
     o[0] *= sgn / m; o[1] *= sgn / m; o[2] *= sgn / m;
     return m;
   };
-  const inside = (x, y, z) => x * x + y * y + z * z <= half * half;
+  const inside = (x, y, z) => x * x + y * y + z * z <= outer * outer;
 
   // 한 방향으로 따라가기. 점 목록과 닫힘 여부.
   function follow(x0, y0, z0, sgn, id) {
@@ -135,7 +136,7 @@ export function traceLines(f, {
       if (avoid && avoid(x, y, z)) break;
       f(x, y, z, v);
       const mm = Math.hypot(v[0], v[1], v[2]);
-      if (near(x, y, z, 0.5 * sepAt(mm), id)) break;
+      if (stopNear && near(x, y, z, 0.5 * sepAt(mm), id)) break;
       P.push(x, y, z); M.push(mm);
       if (len > 6 * h && Math.hypot(x - x0, y - y0, z - z0) < 1.05 * h) { closed = true; break; }
     }

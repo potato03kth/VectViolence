@@ -78,7 +78,8 @@ self.onmessage = (e) => {
     const fA = fieldFn(sc, 'A', shift);
     if (hasWires) {
       res.A = packLines(traceLines(fA, { half: m.half, dsep: m.dsepA, maxLines: m.maxA, seedGrid: m.seedGrid }));
-      if (m.wantB) res.B = packLines(traceLines(fieldFn(sc, 'B'), { half: m.half, dsep: m.dsepB, maxLines: m.maxB, seedGrid: m.seedGrid, seed: 5 }));
+      // 자기력선은 다른 선에 가까워져도 멈추지 않고(끊김 방지) 공 바깥 1.5배까지 따라간다. 바깥 부분은 그릴 때 흐려진다.
+      if (m.wantB) res.B = packLines(traceLines(fieldFn(sc, 'B'), { half: m.half, dsep: m.dsepB, maxLines: m.maxB, seedGrid: m.seedGrid, seed: 5, stopNear: false, outer: m.half * 1.5 }));
       if (m.arrowsN) res.arrows = jitterSamples(fA, m.half, m.arrowsN);
     }
     res.ms = performance.now() - t0;

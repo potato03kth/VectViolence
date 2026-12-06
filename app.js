@@ -687,6 +687,9 @@ function fillTubes(mesh, L, stops, r0, r1, alpha0) {
       const len = d.length();
       if (len < 1e-6) continue;
       const t = magT(0.5 * (mag[p] + mag[p2]), ref);
+      // 표시 공(반지름 SPACE_HALF) 바깥으로 나간 부분은 서서히 흐리게: 선이 뚝 잘려 보이지 않게
+      const rr = mid.set(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z)).length();
+      const edge = THREE.MathUtils.clamp(1 - (rr - SPACE_HALF * 0.9) / (SPACE_HALF * 0.6), 0, 1);
       const r = r0 + (r1 - r0) * t;
       q.setFromUnitVectors(z, d.multiplyScalar(1 / len));
       mid.addVectors(a, b).multiplyScalar(0.5);
@@ -694,7 +697,7 @@ function fillTubes(mesh, L, stops, r0, r1, alpha0) {
       mtx.compose(mid, q, s);
       mesh.setMatrixAt(k, mtx);
       ramp(stops, t, c);
-      col.setXYZW(k, c[0], c[1], c[2], alpha0 + (1 - alpha0) * t * t);
+      col.setXYZW(k, c[0], c[1], c[2], (alpha0 + (1 - alpha0) * t * t) * edge);
       k++;
     }
   }
