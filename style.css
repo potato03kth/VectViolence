@@ -99,3 +99,18 @@ body.present #legend-bar, body.present #legend-ticks { height: 260px; }
   padding: 6px 14px; pointer-events: none; z-index: 3;
 }
 #toast[hidden] { display: none; }
+
+/* M3, M4: 수치 패널, 편집 상태 */
+#numbers { margin-top: 6px; font-variant-numeric: tabular-nums; max-width: 440px; }
+#numbers > div { margin: 1px 0; }
+#numbers b { font-weight: 600; }
+#numbers .loopc { color: #8be8f5; }
+#numbers .pathc { color: #ff9ade; }
+#numbers .pathc.dim { color: #b98aa9; }
+body.edit-mode #scene { cursor: crosshair; }
+label.slider b { font-weight: normal; }
+#tool-hint { margin-bottom: 6px; }
+body.edit-mode #mode-edit { background: #5c3a1d; border-color: #ffb060; }
+body.present #numbers { font-size: 1.05em; }
+#mode-badge { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 5px; background: #5c3a1d; border: 1px solid #ffb060; color: #ffd9a8; }
+#mode-badge[hidden] { display: none; }

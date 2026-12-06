@@ -102,6 +102,8 @@ export const PRESETS = [
     },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },
+    // 6번 장면(아하로노프-봄): 솔레노이드 바깥 고리 (B = 0인 곳). ∮A·dl = 내부 선속
+    loop: { show: true, shape: 'circle', c: [0, 0, 0], a: 1.5, theta: 0, phi: 0 },
     wireOpacity: 0.4, // 고리가 많아 단면을 가리기 쉬워 처음엔 흐리게 (슬라이더로 조절)
   },
   {

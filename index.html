@@ -14,6 +14,8 @@
 <div id="info" class="hud">
   <div id="info-preset">—</div>
   <div id="info-stats" class="dim"></div>
+  <div id="mode-badge" hidden></div>
+  <div id="numbers"></div>
 </div>
 
 <div id="legend" class="hud">
@@ -67,6 +69,7 @@
     <label class="chk"><input type="radio" name="l-color" value="none"> 없음</label>
     <label class="chk"><input type="radio" name="l-color" value="An"> A 수직성분 A<sub>n</sub></label>
     <label class="chk"><input type="radio" name="l-color" value="Bn"> B 수직성분 B<sub>n</sub></label>
+    <label class="chk"><input type="radio" name="l-color" value="div"> 발산 ∇·A′ (게이지 붓 자국)</label>
     <label class="slider">도선 불투명도 <span id="v-wire"></span>
       <input type="range" id="s-wire" min="0.1" max="1" step="0.05"></label>
     <label class="chk"><input type="checkbox" id="l-current"> 전류 흐름 애니메이션 <kbd>I</kbd></label>
@@ -74,6 +77,65 @@
     <label class="chk"><input type="checkbox" id="l-lock"> 색·밝기 척도 고정 <kbd>K</kbd></label>
     <div class="dim small">끄면 단면마다 최대값에 맞춰 다시 칠합니다. 켜면 단면을 기울이거나 옮길 때 값이 실제로 커지고 작아지는 게 보입니다.</div>
     <label class="chk"><input type="checkbox" id="l-plane"> 단면 테두리와 손잡이</label>
+  </section>
+
+  <section id="tools">
+    <h2>게이지 · 경로 적분</h2>
+    <div class="btn-row">
+      <button id="mode-view" title="드래그 = 카메라 회전">보기</button>
+      <button id="mode-edit" title="드래그 = 도구 (카메라 회전 잠김, 확대·이동은 됨)">편집</button>
+      <span class="dim small" style="align-self:center"><kbd>Space</kbd></span>
+    </div>
+    <div class="btn-row" id="tool-buttons">
+      <button data-tool="brush">게이지 붓</button>
+      <button data-tool="loop">고리</button>
+      <button data-tool="path">열린 경로</button>
+    </div>
+    <div class="dim small" id="tool-hint"></div>
+    <div class="tool-opts" data-for="brush">
+      <label class="slider">세기 k <span id="v-bk"></span>
+        <input type="range" id="s-bk" min="-3" max="3" step="0.1"></label>
+      <label class="slider">폭 w <span id="v-bw"></span>
+        <input type="range" id="s-bw" min="0.1" max="1" step="0.02"></label>
+      <div class="btn-row">
+        <button id="gauge-reset">쿨롱 게이지로 되돌리기 <kbd>C</kbd></button>
+        <button id="gauge-undo">붓질 하나 지우기 <kbd>U</kbd></button>
+      </div>
+      <div class="dim small">λ = Σ k·exp(−|r−c|²/2w²), A′ = A + ∇λ. B는 그대로입니다.</div>
+    </div>
+    <div class="tool-opts" data-for="loop">
+      <label class="chk"><input type="checkbox" id="loop-show"> 고리 보이기 · ∮A′·dl 계산</label>
+      <div class="btn-row" id="loop-shapes">
+        <button data-shape="circle">원</button>
+        <button data-shape="ellipse">타원</button>
+        <button data-shape="rect">직사각형</button>
+      </div>
+      <label class="slider"><span id="v-la"></span><b id="t-la">반지름</b>
+        <input type="range" id="s-la" min="0.1" max="2.4" step="0.01"></label>
+      <label class="slider" id="w-lb"><span id="v-lb"></span><b id="t-lb">반지름 2</b>
+        <input type="range" id="s-lb" min="0.1" max="2.4" step="0.01"></label>
+      <label class="slider">법선 기울기 θ <span id="v-lth"></span>
+        <input type="range" id="s-lth" min="0" max="180" step="1"></label>
+      <label class="slider">법선 방위 φ <span id="v-lph"></span>
+        <input type="range" id="s-lph" min="-180" max="180" step="1"></label>
+      <label class="slider">중심 x <span id="v-lx"></span>
+        <input type="range" id="s-lx" min="-2.5" max="2.5" step="0.01"></label>
+      <label class="slider">중심 y <span id="v-ly"></span>
+        <input type="range" id="s-ly" min="-2.5" max="2.5" step="0.01"></label>
+      <label class="slider">중심 z <span id="v-lz"></span>
+        <input type="range" id="s-lz" min="-2.5" max="2.5" step="0.01"></label>
+      <div class="dim small">돌아가는 방향은 법선(하늘색 막대) 둘레 오른손 방향. 편집 상태에서 단면을 누르면 중심이 그리로 옵니다. 하늘색 공을 끌어도 됩니다.</div>
+    </div>
+    <div class="tool-opts" data-for="path">
+      <label class="chk"><input type="checkbox" id="path-show"> 열린 경로 보이기 · ∫A′·dl 계산</label>
+      <div class="btn-row">
+        <button id="path-straight">직선으로 펴기</button>
+        <button id="path-reset">처음 위치</button>
+      </div>
+      <div class="dim small">편집 상태에서 단면 위를 누른 채 끌면 시작점→끝점 직선이 생깁니다. 분홍 공(시작·끝)과 가운데 공(휘기)을 끌어 고칩니다.</div>
+    </div>
+    <label class="chk"><input type="checkbox" id="l-curlcheck"> 수치 회전 검증 (∇×A′ 와 B 비교)</label>
+    <div class="dim small">켜면 단면 점마다 A′를 6번 더 계산합니다(느려짐). 결과는 왼쪽 위.</div>
   </section>
 
   <section>
@@ -97,8 +159,6 @@
       <summary><h2>아직 없는 기능</h2></summary>
       <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
       <ul class="small">
-        <li>게이지 붓, ∇·A 색, 쿨롱 게이지로 되돌리기, 수치 회전 검증 <b>M3</b></li>
-        <li>경로 적분 (고리·열린 경로) <b>M4</b></li>
         <li>호버 값 읽기, A<sub>n</sub> 등고선 <b>M4b</b></li>
         <li>공간 모드, B 자기력선 <b>M5</b></li>
         <li>샌드박스 (도선 추가) <b>M6</b></li>
@@ -112,7 +172,7 @@
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
-    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>
