@@ -24,6 +24,7 @@
       <div id="legend-ticks"></div>
     </div>
     <div class="dim small">대칭 로그 척도 · + = 법선 방향</div>
+    <div class="small" id="legend-lock"></div>
   </div>
   <div id="legend-arrows" class="small"></div>
 </div>
@@ -62,6 +63,8 @@
     <label class="chk"><input type="radio" name="l-color" value="none"> 없음</label>
     <label class="chk"><input type="radio" name="l-color" value="An"> A 수직성분 A<sub>n</sub></label>
     <label class="chk"><input type="radio" name="l-color" value="Bn"> B 수직성분 B<sub>n</sub></label>
+    <label class="chk"><input type="checkbox" id="l-lock"> 색·밝기 척도 고정 <kbd>K</kbd></label>
+    <div class="dim small">끄면 단면마다 최대값에 맞춰 다시 칠합니다. 켜면 단면을 기울이거나 옮길 때 값이 실제로 커지고 작아지는 게 보입니다.</div>
     <label class="chk"><input type="checkbox" id="l-plane"> 단면 테두리와 손잡이</label>
   </section>
 
@@ -84,7 +87,7 @@
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
-    <div><kbd>Q</kbd> 패널 접기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>

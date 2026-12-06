@@ -363,6 +363,9 @@ function percentile(arr, p) {
 let field = null; // { N, data: Float32Array(N*N*6), sec }
 const fieldStats = { A: 0, B: 0 };
 let colorShift = 0;
+// 척도 고정: 켜면 지금의 색 최대값·상수·화살표 기준값을 붙잡아 둔다.
+// 꺼져 있으면 매번 단면 값의 98% 백분위수로 다시 맞추므로, 단면을 기울여 값이 통째로 커지거나 작아져도 색은 같아 보인다.
+let scaleLock = null; // { An: {vmax, shift}, Bn: {vmax}, A, B }
 
 function computeStats() {
   const { N, data } = field;
@@ -398,7 +401,11 @@ function renderField() {
     // A_n에 큰 상수가 얹혀 있으면(긴 직선 도선: 로그 발산하는 기준값) 색이 한 가지로 뭉개진다.
     // 상수를 더하고 빼는 것은 게이지 자유도라 물리와 무관하므로(설계서 3.5, 13절) 중앙값을 빼고 범례에 밝힌다.
     colorShift = 0;
-    if (which === 'An') {
+    const locked = scaleLock && scaleLock[which];
+    if (locked) {
+      colorShift = locked.shift || 0;
+      if (colorShift) for (let k = 0; k < vals.length; k++) vals[k] -= colorShift;
+    } else if (which === 'An') {
       const med = percentile(vals, 0.5);
       const spread = percentile(vals.map((x) => Math.abs(x - med)), 0.9);
       if (Math.abs(med) > 2 * spread) {
@@ -408,7 +415,8 @@ function renderField() {
     }
     const absVals = vals.map(Math.abs);
     const ref = which === 'An' ? fieldStats.A : fieldStats.B;
-    vmax = Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
+    vmax = locked ? locked.vmax : Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
+    if (scaleLock && !locked) scaleLock[which] = { vmax, shift: colorShift };
     const rgba = new Uint8Array(N * N * 4);
     const rgb = [0, 0, 0];
     for (let k = 0; k < N * N; k++) {
@@ -435,8 +443,9 @@ function renderField() {
 
   // --- 평면 안 성분 화살표
   const spacing = N > 1 ? (2 * HALF) / (N - 1) : 1;
-  fillArrows(aArrows, state.layers.aArrow, 0, fieldStats.A, spacing);
-  fillArrows(bArrows, state.layers.bArrow, 3, fieldStats.B, spacing);
+  if (scaleLock) { scaleLock.A ??= fieldStats.A; scaleLock.B ??= fieldStats.B; }
+  fillArrows(aArrows, state.layers.aArrow, 0, scaleLock ? scaleLock.A : fieldStats.A, spacing);
+  fillArrows(bArrows, state.layers.bArrow, 3, scaleLock ? scaleLock.B : fieldStats.B, spacing);
   updateArrowLegend();
 
   function fillArrows(mesh, on, off, ref, spacing) {
@@ -514,6 +523,7 @@ function updateLegend(which, vmax) {
     d.textContent = (v > 0 ? '+' : '') + fmt(v);
     ticks.appendChild(d);
   }
+  document.getElementById('legend-lock').textContent = scaleLock ? '척도 고정됨 (K)' : '척도: 화면마다 자동 (K로 고정)';
 }
 function updateArrowLegend() {
   const el = document.getElementById('legend-arrows');
@@ -608,6 +618,7 @@ function loadPreset(index, { keepView = true } = {}) {
   pool.setWires(segs, sols);
   buildWires(wires);
   state.section = { ...p.section };
+  if (scaleLock) { scaleLock = null; $('l-lock').checked = false; }
   state.layers = { ...state.layers, ...p.layers };
   syncUI();
   requestSection();
@@ -750,6 +761,12 @@ for (const key of ['aArrow', 'bArrow']) {
   $(`l-${key}`).addEventListener('change', (e) => { state.layers[key] = e.target.checked; renderField(); });
 }
 $('l-plane').addEventListener('change', (e) => { state.layers.plane = e.target.checked; applyPlaneVisibility(); });
+function setScaleLock(on) {
+  scaleLock = on ? {} : null;
+  $('l-lock').checked = on;
+  renderField();
+}
+$('l-lock').addEventListener('change', (e) => setScaleLock(e.target.checked));
 document.querySelectorAll('input[name=l-color]').forEach((r) =>
   r.addEventListener('change', () => { state.layers.color = r.value; renderField(); }));
 function applyPlaneVisibility() {
@@ -802,6 +819,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'r') cameraPreset('home');
   else if (k === 'p') { document.body.classList.toggle('present'); onResize(); }
   else if (k === 'q') togglePanel();
+  else if (k === 'k') setScaleLock(!scaleLock);
   else if (k === 'z') setPlane('xy');
   else if (k === 'x') setPlane('yz');
   else if (k === 'y') setPlane('zx');
