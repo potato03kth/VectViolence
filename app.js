@@ -1128,7 +1128,19 @@ function updateArrowLegend() {
   if (state.layers.aArrow && c === 'Bn') {
     rows.push('<div class="rel">B<sub>n</sub> = 평면 안 A의 회전 (∂<sub>u</sub>A<sub>v</sub> − ∂<sub>v</sub>A<sub>u</sub>): 흰 화살표가 도는 곳의 색이 B<sub>n</sub></div>');
   } else if (state.layers.bArrow && c === 'An') {
-    rows.push('<div class="rel">초록 B 화살표는 A<sub>n</sub> 색의 등고선을 따라간다 (도선이 단면을 곧게 뚫을 때 정확히, 그 밖에는 근사)</div>');
+    // 평면 안 B = n̂ × ∇A_n − (∂A/∂n의 평면 안 성분의 회전 몫). 뒤 항이 0이려면 장이 단면 법선 방향으로 변하지 않아야 한다:
+    // 단면을 곧게 뚫는 곧은 도선(평행 도선 + xy 단면)이고 게이지 붓 자국이 없을 때만 정확하다.
+    // 게이지 붓의 ∇λ는 A_n을 바꾸지만 B는 안 바꾸므로, 단면 밖에 중심이 있는 언덕이 있으면 등고선과 B 화살표가 어긋난다.
+    const why = [];
+    if (PRESETS[state.presetIndex].key !== 'parallel') why.push('도선이 단면을 곧게 뚫는 평행 도선이 아님');
+    else if (Math.abs(state.section.theta) > 0.5 && Math.abs(state.section.theta - 180) > 0.5) why.push('단면이 도선에 수직이 아님 (θ ≠ 0)');
+    // 언덕을 바로 이 단면 위에 찍었다면 단면 위에서 ∂λ/∂n = 0이라 A_n은 그대로다. 다른 단면에서 찍은 언덕만 문제.
+    const { n: nn } = sectionBasis(state.section);
+    const off = state.hills.some((h) => Math.abs(h[0] * nn[0] + h[1] * nn[1] + h[2] * nn[2] - state.section.offset) > 1e-3 * h[4]);
+    if (off) why.push('다른 단면에서 찍은 게이지 붓 자국: 그 ∇λ가 A<sub>n</sub>을 바꾸지만 B는 그대로');
+    rows.push(why.length
+      ? `<div class="rel">이 화면에서는 초록 B 화살표가 A<sub>n</sub> 색의 등고선을 따라가지 <b>않는다</b>: ${why.join(', ')}</div>`
+      : '<div class="rel">초록 B 화살표는 A<sub>n</sub> 색의 등고선을 따라간다 (곧은 도선이 단면을 수직으로 뚫을 때. 게이지 붓은 이 단면 위에 찍은 것만 있을 때)</div>');
   }
   el.innerHTML = rows.join('');
 }
@@ -1244,7 +1256,7 @@ pool.onResult = (res) => {
   computeStats();
   renderField();
   updateInfo(res);
-  if (state.curlCheck) updateNumbers();
+  updateNumbers(); // 단면이 바뀌면 "단면 밖 언덕" 수도 바뀐다
 };
 pool.onPaths = (res) => { pathRes = res; updateNumbers(); };
 pool.onSpace = (res) => { spaceRes = res; renderSpace(); };
@@ -1558,7 +1570,10 @@ function diffText(a, b) {
 function updateNumbers() {
   const rows = [];
   const nh = state.hills.length;
-  rows.push(nh ? `<div>게이지: λ 언덕 ${nh}개 <span class="dim">(C = 쿨롱으로)</span></div>`
+  // 언덕 중심이 지금 단면 위에 있으면 단면 위에서 ∂λ/∂n = 0 (A_n 그대로). 단면 밖 언덕은 A_n을 바꾼다.
+  const { n: nn } = sectionBasis(state.section);
+  const offPlane = state.hills.filter((h) => Math.abs(h[0] * nn[0] + h[1] * nn[1] + h[2] * nn[2] - state.section.offset) > 1e-3 * h[4]).length;
+  rows.push(nh ? `<div>게이지: λ 언덕 ${nh}개 <span class="dim">(이 단면 위 ${nh - offPlane}, 단면 밖 ${offPlane} · C = 쿨롱으로)</span></div>`
     : '<div>게이지: 쿨롱 <span class="dim">(∇·A = 0)</span></div>');
   if (state.loop.show) {
     const r = pathRes && pathRes.loop;
@@ -1800,6 +1815,7 @@ function syncUI() {
   $('l-bArrow').checked = state.layers.bArrow;
   $('l-plane').checked = state.layers.plane;
   $('l-current').checked = state.currentAnim;
+  $('l-lock').checked = !!scaleLock; // 새로고침 때 브라우저가 체크 상태만 되살려 실제 상태와 어긋나지 않게
   $('s-wire').value = state.wireOpacity; $('v-wire').textContent = state.wireOpacity.toFixed(2);
   document.querySelectorAll('input[name=l-color]').forEach((r) => { r.checked = r.value === state.layers.color; });
   $('s-grid').value = state.grid; $('v-grid').textContent = state.grid;
