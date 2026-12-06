@@ -1,7 +1,7 @@
 // sw.js — 서비스 워커: 첫 접속 때 앱 파일 전부를 기기에 받아 두고, 그 뒤로는 기기에서 꺼내 쓴다.
 // 서버(라즈베리파이)는 재방문 때 이 파일(sw.js) 하나의 변경 여부만 확인한다.
 // 파일을 고치면 `npm run stamp`로 VERSION을 바꾼다. VERSION이 바뀌면 브라우저가 새 파일을 한 번에 다시 받는다.
-const VERSION = 'e99e0821a050';
+const VERSION = '8ea3a3d6b8e0';
 const CACHE = `vv-${VERSION}`;
 const FILES = [
   './',

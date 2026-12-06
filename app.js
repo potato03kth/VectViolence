@@ -314,8 +314,43 @@ scene.add(sectionGroup);
 // 색 평면
 const MAX_GRID = 100;
 let colorTex = null;
-const colorMat = new THREE.MeshBasicMaterial({
-  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: true, // 깊이를 써서 단면 뒤 도선을 가린다
+// 색은 격자점의 값(값/vmax ∈ [−1, 1])을 텍스처로 올려 픽셀마다 보간하고, 대칭 로그와 색표(LUT)는 셰이더에서 적용한다.
+// 색을 먼저 칠하고 보간하면 부호가 바뀌는 경계(노랑↔파랑)가 격자 칸 모양 계단으로 보인다.
+// s는 8비트 두 채널(상위·하위)에 나눠 담는다. 선형 보간은 채널마다 따로 해도 합이 같다(16비트 정밀도).
+const LUT_N = 512;
+const colorLut = new THREE.DataTexture(new Uint8Array(LUT_N * 4), LUT_N, 1, THREE.RGBAFormat);
+colorLut.magFilter = THREE.LinearFilter; colorLut.minFilter = THREE.LinearFilter;
+let lutFilled = false;
+function fillLut() { // 색 지도(colorFor)가 아래에 정의되므로 처음 칠할 때 채운다
+  const data = colorLut.image.data, rgb = [0, 0, 0];
+  for (let i = 0; i < LUT_N; i++) {
+    colorFor(-1 + (2 * i) / (LUT_N - 1), rgb, 0);
+    data[i * 4] = rgb[0]; data[i * 4 + 1] = rgb[1]; data[i * 4 + 2] = rgb[2]; data[i * 4 + 3] = 255;
+  }
+  colorLut.needsUpdate = true;
+  lutFilled = true;
+}
+const colorMat = new THREE.ShaderMaterial({
+  uniforms: { map: { value: null }, lut: { value: colorLut }, opacity: { value: 0.88 } },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D map, lut;
+    uniform float opacity;
+    varying vec2 vUv;
+    void main() {
+      vec4 t = texture2D(map, vUv);
+      float v = (t.r * 255.0 * 256.0 + t.g * 255.0) / 65535.0 * 2.0 - 1.0; // 값 / vmax, [−1, 1]
+      // 대칭 로그 (app.js symlog와 같은 식): 값을 먼저 보간하고 색은 그다음에 정한다
+      float v0 = ${Math.pow(10, -COLOR_DECADES).toExponential()};
+      float s = sign(v) * log(1.0 + abs(v) / v0) / log(1.0 + 1.0 / v0);
+      float x = ((s + 1.0) * 0.5 * ${LUT_N - 1}.0 + 0.5) / ${LUT_N}.0;
+      gl_FragColor = vec4(texture2D(lut, vec2(x, 0.5)).rgb, opacity);   // LUT 값이 곧 화면 sRGB 값
+    }`,
+  transparent: true, side: THREE.DoubleSide, depthWrite: true, // 깊이를 써서 단면 뒤 도선을 가린다
+  // 단면 위 화살표가 양면 어디서 봐도 보이게, 색 평면의 깊이를 살짝 뒤로 민다 (화살표는 평면과 같은 높이에 그린다)
+  polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
 });
 const colorMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), colorMat);
 colorMesh.renderOrder = 1;
@@ -395,12 +430,14 @@ function makeArrowMesh(color, lift) {
   mesh.count = 0;
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
-  mesh.position.z = lift; // 색 평면 위로 살짝 띄움
+  // 화살표는 단면과 같은 높이(양면에서 보이게). 색 평면은 polygonOffset으로 깊이를 뒤로 민다.
+  // A·B 화살표가 겹칠 때 그리는 순서만 lift로 나눈다 (B가 위).
+  mesh.renderOrder = 2 + lift;
   sectionGroup.add(mesh);
   return mesh;
 }
-const aArrows = makeArrowMesh(A_COLOR, 0.004);
-const bArrows = makeArrowMesh(B_COLOR, 0.006);
+const aArrows = makeArrowMesh(A_COLOR, 0);
+const bArrows = makeArrowMesh(B_COLOR, 0.1);
 
 // ---------------------------------------------------------------- 게이지 언덕 표시, 고리·열린 경로 (M3, M4)
 // 언덕 중심: 작은 공. k > 0 주황, k < 0 하늘. 크기는 폭 w에 비례.
@@ -652,20 +689,18 @@ function renderField() {
       : which === 'div' ? Math.max(percentile(absVals, 0.995), fieldStats.B, 1e-12)
         : Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
     if (scaleLock && !locked) scaleLock[which] = { vmax, shift: colorShift };
+    if (!lutFilled) fillLut();
     const rgba = new Uint8Array(N * N * 4);
-    const rgb = [0, 0, 0];
     for (let k = 0; k < N * N; k++) {
-      colorFor(symlog(vals[k], vmax), rgb, 0);
-      rgba[k * 4] = rgb[0]; rgba[k * 4 + 1] = rgb[1]; rgba[k * 4 + 2] = rgb[2]; rgba[k * 4 + 3] = 255;
+      const q = Math.round(((Math.max(-1, Math.min(1, vals[k] / vmax)) + 1) / 2) * 65535);
+      rgba[k * 4] = q >> 8; rgba[k * 4 + 1] = q & 255; rgba[k * 4 + 2] = 0; rgba[k * 4 + 3] = 255;
     }
     if (!colorTex || colorTex.image.width !== N) {
       if (colorTex) colorTex.dispose();
       colorTex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
-      colorTex.colorSpace = THREE.SRGBColorSpace;
       colorTex.magFilter = THREE.LinearFilter;
       colorTex.minFilter = THREE.LinearFilter;
-      colorMat.map = colorTex;
-      colorMat.needsUpdate = true;
+      colorMat.uniforms.map.value = colorTex;
     } else {
       colorTex.image.data.set(rgba);
     }
