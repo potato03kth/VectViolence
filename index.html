@@ -15,6 +15,7 @@
   <div id="info-preset">—</div>
   <div id="info-stats" class="dim"></div>
   <div id="mode-badge" hidden></div>
+  <div id="current-badge" hidden></div>
   <div id="numbers"></div>
 </div>
 
@@ -251,6 +252,13 @@
       <input type="range" id="s-chqm" min="-2" max="0.5" step="0.05"></label>
     <label class="slider">재생 속도 <span id="v-chsp"></span>
       <input type="range" id="s-chsp" min="0.1" max="3" step="0.1"></label>
+    <div class="btn-row">
+      <button id="cur-off" title="모든 전류를 τ 동안 0으로 줄임. 유도 전기장 E = −∂A/∂t가 전하를 민다">전류 끄기</button>
+      <button id="cur-on" title="0에서 다시 켬 (반대 충격량)">전류 켜기</button>
+    </div>
+    <label class="slider">끄는·켜는 시간 τ <span id="v-tau"></span>
+      <input type="range" id="s-tau" min="0.2" max="5" step="0.1"></label>
+    <div class="dim small">끄는 동안 청록 화살표 = qE(유도 전기장 E = −∂A/∂t, 쿨롱 게이지 A로: 붓질과 무관). 끝나면 받은 운동량 Δp와 qA를 수치 패널에 나란히 보입니다. 장 표시 밝기는 전류 비율만큼 흐려집니다.</div>
     <label class="chk"><input type="checkbox" id="ch-impulse"> <span class="sw sw-p"></span>전류를 끄면 받을 충격량 Δp = qA (쿨롱, 3.9)</label>
     <div class="dim small">놓은 뒤 전하(빨강 +, 파랑 −)나 v 화살표 끝(흰 공)을 끌어 고칩니다. 흰 화살표 = v, 보라 화살표 = F = qv×B(길이 ∝ √|F|). 정지 상태의 보라 화살표는 "재생 시 받을 힘"입니다: 정지한 전하는 힘을 받지 않습니다.</div>
   </section>
@@ -265,6 +273,7 @@
     </div>
     <div class="btn-row">
       <button id="present-on" title="패널을 숨기고 글자·선·화살표를 크게">발표 보기 <kbd>P</kbd></button>
+      <button id="qr-on" title="학생 폰 접속용 QR을 크게">QR (학생 접속)</button>
     </div>
   </section>
 
@@ -293,6 +302,11 @@
 </aside>
 
 <div id="toast" hidden></div>
+<div id="qr-box" hidden>
+  <img src="qr.svg" alt="QR: https://potato03kth.github.io/VectViolence/">
+  <div>https://potato03kth.github.io/VectViolence/</div>
+  <div class="dim small">누르면 닫힘</div>
+</div>
 <div id="probe" class="hud" hidden></div>
 <div id="charge-label" class="hud" hidden></div>
 

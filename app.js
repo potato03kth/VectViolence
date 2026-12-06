@@ -5,7 +5,7 @@ import * as THREE from './vendor/three.min.js';
 import { OrbitControls } from './vendor/three.min.js';
 import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX, SANDBOX_DEFAULT } from './presets.js';
 import { loopPieces, openPathPieces, samplePieces, loopBasis, makeScene, sceneAB, sceneAB0, sceneB } from './physics.js';
-import { borisStep, stepSize, wireDistance, solenoidWallDistance } from './charge.js';
+import { stepSize, wireDistance, solenoidWallDistance, rampF, rampStep } from './charge.js';
 import { contourThrough, contourLevels } from './contour.js';
 
 // ---------------------------------------------------------------- 상수
@@ -56,6 +56,8 @@ const state = {
   // M8 (설계서 3.8, 3.9): 시험 전하. x0, v0 = 놓은 위치와 속도. q = 부호(±1), qm = |q|/m
   charge: { placed: false, x0: [0, 0, 0], v0: [0.8, 0, 0], q: 1, qm: 0.3, speed: 1, impulse: false },
   playing: false,     // 재생/정지 (전역, Enter)
+  // 전류 끄기·켜기 애니메이션 (3.9): 모든 전류 = I₀·f. ramp = { dir: −1 끄기 | +1 켜기, t, tau, start }
+  current: { f: 1, ramp: null, tau: 1.5, last: null },
 };
 const PATH_HOME = JSON.parse(JSON.stringify(state.path));
 const DERIV_H = 1e-4; // 수치 미분 간격 (3.3, 3.4)
@@ -294,7 +296,7 @@ const _m = new THREE.Matrix4();
 const _v = new THREE.Vector3();
 function updateDots(dt) {
   if (!dotMesh || !dotMesh.visible) return;
-  dotPhase += dt * DOT_SPEED;
+  dotPhase += dt * DOT_SPEED * state.current.f; // 전류 끄기 중에는 느려진다
   let k = 0;
   for (const p of dotPaths) {
     const period = p.closed ? p.length : p.count * p.spacing;
@@ -408,6 +410,9 @@ const handle = new THREE.Group();
 }
 sectionGroup.add(handle);
 
+// 장 표시 밝기 = 전류 비율 f (전류 끄기·켜기 애니메이션, 3.9). 모든 장이 f에 비례하므로 그림도 f배로 흐려진다.
+const fadeU = { value: 1 };
+
 // 화살표 (인스턴싱, 길이 고정, 인스턴스마다 불투명도)
 function arrowGeometry() {
   // 평면 안(xy)에 놓인 납작한 화살표, x 방향, 길이 1, 중심이 원점
@@ -421,7 +426,7 @@ function arrowGeometry() {
 const arrowGeo = arrowGeometry();
 function arrowMaterial(color) {
   return new THREE.ShaderMaterial({
-    uniforms: { color: { value: color.clone() } },
+    uniforms: { color: { value: color.clone() }, uFade: fadeU },
     vertexShader: /* glsl */`
       attribute float aAlpha;
       varying float vAlpha;
@@ -431,10 +436,11 @@ function arrowMaterial(color) {
       }`,
     fragmentShader: /* glsl */`
       uniform vec3 color;
+      uniform float uFade;
       varying float vAlpha;
       void main() {
         if (vAlpha < 0.02) discard;
-        gl_FragColor = vec4(color, vAlpha);
+        gl_FragColor = vec4(color, vAlpha * uFade);
       }`,
     transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
@@ -656,6 +662,7 @@ function placeSectionGroup(sec) {
 const SPACE_HALF = 2.4;
 const SPACE_DECADES = 2.5;
 const lineOpacityU = { value: 1 }, arrowOpacityU = { value: 0.85 }; // 메시를 다시 만들어도 같은 값을 쓰게 공유
+// fadeU는 위(단면 화살표)에서 정의: 전류 비율 f만큼 장 표시를 흐리게
 // 깊이 흐림 (설계서 2.3: 먼 화살표는 흐리게). 카메라에서 표시 공의 앞 끝 → 뒤 끝으로 갈수록 어두워진다. 0이면 끔.
 const fogU = { value: 0 }, fogRangeU = { value: new THREE.Vector2(5, 10) };
 const FOG_GLSL_V = 'varying float vDepth;';
@@ -669,7 +676,7 @@ const spaceDensity = { 1: { dsepA: 0.32, maxA: 50 }, 2: { dsepA: 0.24, maxA: 90 
 
 function glowMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uOpacity: lineOpacityU, uFog: fogU, uFogRange: fogRangeU },
+    uniforms: { uOpacity: lineOpacityU, uFog: fogU, uFogRange: fogRangeU, uFade: fadeU },
     vertexShader: /* glsl */`
       attribute vec4 aCol;
       varying vec4 vCol;
@@ -681,11 +688,11 @@ function glowMaterial() {
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`
-      uniform float uOpacity;
+      uniform float uOpacity, uFade;
       varying vec4 vCol;
       ${FOG_GLSL_F}
       void main() {
-        float a = vCol.a * uOpacity * fogK();
+        float a = vCol.a * uOpacity * uFade * fogK();
         if (a < 0.01) discard;
         gl_FragColor = vec4(vCol.rgb, a);
       }`,
@@ -722,7 +729,7 @@ let flowMesh = makeGlowMesh(flowGeo, 3000);
 // 면 방향에 따라 살짝 음영을 줘서 원뿔·원기둥이 입체로 읽히게 한다.
 function solidMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uOpacity: arrowOpacityU, uFog: fogU, uFogRange: fogRangeU },
+    uniforms: { uOpacity: arrowOpacityU, uFog: fogU, uFogRange: fogRangeU, uFade: fadeU },
     transparent: true, depthWrite: true,
     vertexShader: /* glsl */`
       attribute vec4 aCol;
@@ -738,11 +745,11 @@ function solidMaterial() {
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`
-      uniform float uOpacity;
+      uniform float uOpacity, uFade;
       varying vec3 vCol;
       varying float vShade;
       ${FOG_GLSL_F}
-      void main() { float k = fogK(); gl_FragColor = vec4(vCol * vShade * k, uOpacity * (0.35 + 0.65 * k)); }`,
+      void main() { float k = fogK(); gl_FragColor = vec4(vCol * vShade * k, uOpacity * uFade * (0.35 + 0.65 * k)); }`,
   });
 }
 function makeSolidMesh(geo, max, order) {
@@ -1188,7 +1195,7 @@ function renderContours(spacing) {
   const C = state.contour;
   contourInfo = null;
   contourAll.visible = C.all; contourOne.visible = !!C.pick;
-  contourAll.material.opacity = C.opacity;
+  contourAll.material.opacity = C.opacity * fadeU.value;
   if (!field || (!C.all && !C.pick)) return;
   const N = field.N;
   const vals = anValues();
@@ -1206,6 +1213,7 @@ function renderContours(spacing) {
     const { level, seg } = contourThrough(vals, N, gi, gj);
     contourOne = setContourMesh(contourOne, seg, spacing, 0.03 * w);
     contourOne.visible = true;
+    contourOne.material.opacity = fadeU.value;
     contourInfo.pickLevel = level;
   }
 }
@@ -1444,6 +1452,7 @@ function loadPreset(index, { keepView = true } = {}) {
   setMainWires(segs, sols);
   buildWires(wires);
   setPlaying(false); resetRun();
+  state.current.f = 1; state.current.ramp = null; state.current.last = null; applyFieldFade(); syncCurrentUI();
   state.section = { ...p.section };
   state.contour.pick = null;
   state.wireOpacity = p.wireOpacity ?? 1;
@@ -1516,6 +1525,12 @@ function showProbe(clientX, clientY) {
   const p = sectionHit();
   if (!p) { hideProbe(); return; }
   const o = sceneAB(mainScene, p[0], p[1], p[2], _probe);
+  // 전류 비율 f (끄기·켜기): A(쿨롱 부분)와 B가 f배. 게이지 붓 ∇λ는 그대로
+  if (state.current.f < 1) {
+    const f = state.current.f, g = [0, 0, 0];
+    if (state.hills.length) { const a0 = sceneAB0(mainScene, p[0], p[1], p[2], new Float64Array(6)); for (let k = 0; k < 3; k++) g[k] = o[k] - a0[k]; }
+    for (let k = 0; k < 3; k++) { o[k] = g[k] + f * (o[k] - g[k]); o[k + 3] *= f; }
+  }
   const { n } = sectionBasis(state.section);
   const An = o[0] * n[0] + o[1] * n[1] + o[2] * n[2], Bn = o[3] * n[0] + o[4] * n[1] + o[5] * n[2];
   const gauge = state.hills.length > 0;
@@ -1864,6 +1879,7 @@ function updateNumbers() {
          <div class="pathc">λ(끝) − λ(시작) = <b>${num(r.dLambda)}</b></div>`
       : '<div class="pathc">열린 경로: 계산 중…</div>');
   }
+  rows.push(currentNumbers());
   if (state.charge.placed) rows.push(chargeNumbers());
   if (state.curlCheck) {
     const c = fieldStats.curl;
@@ -1904,7 +1920,7 @@ function makeArrow3(color) {
   scene.add(g);
   return g;
 }
-const vArrow = makeArrow3(0xffffff), fArrow = makeArrow3(0xc58cff), pArrow = makeArrow3(0xffd24a);
+const vArrow = makeArrow3(0xffffff), fArrow = makeArrow3(0xc58cff), pArrow = makeArrow3(0xffd24a), eArrow = makeArrow3(0x40f0d0);
 const _az = new THREE.Vector3(0, 0, 1), _ad = new THREE.Vector3();
 function setArrow3(g, o, d, L) {
   const m = Math.hypot(d[0], d[1], d[2]);
@@ -1952,40 +1968,130 @@ function togglePlay() { setPlaying(!state.playing); }
 
 const _cb = [0, 0, 0], _ca = new Float64Array(6);
 const chargeB = (x, y, z, out) => sceneB(mainScene, x, y, z, out);
+// 시뮬레이션 시간 T만큼 진행: 시험 전하(재생 중일 때)와 전류 끄기·켜기(ramp)를 같은 시계로.
+// 전하는 rampStep: B = f·B, E = −ḟ·A(쿨롱). 전류가 일정하면 ḟ = 0이라 자기력만 (보리스, 속력 보존).
+const chargeAB = (x, y, z, out) => sceneAB0(mainScene, x, y, z, out);
 function advanceCharge(T) {
-  const C = state.charge;
-  if (!run) run = { s: { x: [...C.x0], v: [...C.v0] }, t: 0, trail: [[...C.x0]], stop: null, v0: Math.hypot(...C.v0), trailDirty: true };
-  if (run.stop) { setPlaying(false); return; }
+  const C = state.charge, Cur = state.current;
+  let active = C.placed && state.playing;
+  if (active) {
+    if (!run) run = { s: { x: [...C.x0], v: [...C.v0] }, t: 0, trail: [[...C.x0]], stop: null, v0: Math.hypot(...C.v0), trailDirty: true };
+    if (run.stop) { setPlaying(false); active = false; }
+  }
+  if (!active && !Cur.ramp) return;
   const qm = C.q * C.qm;
   let left = T, steps = 0;
   while (left > 1e-12 && steps < 800) {
-    const x = run.s.x;
-    sceneB(mainScene, x[0], x[1], x[2], _cb);
-    const sp = Math.hypot(...run.s.v);
-    const h = Math.min(left, stepSize(Math.hypot(..._cb), qm, sp));
-    borisStep(chargeB, run.s, h, qm);
-    run.t += h; left -= h; steps++;
-    const last = run.trail[run.trail.length - 1];
-    if (Math.hypot(x[0] - last[0], x[1] - last[1], x[2] - last[2]) > 0.015) {
-      run.trail.push([...x]);
-      if (run.trail.length > TRAIL_MAX) run.trail.splice(0, run.trail.length - TRAIL_MAX);
-      run.trailDirty = true;
+    const R = Cur.ramp;
+    let h = left;
+    if (R) h = Math.min(h, R.tau - R.t, R.tau / 300);
+    const [f, fd] = R ? rampF(R.t + 0.5 * h, R.tau, R.dir) : [Cur.f, 0];
+    if (active) {
+      const x = run.s.x;
+      sceneB(mainScene, x[0], x[1], x[2], _cb);
+      const sp0 = Math.hypot(...run.s.v);
+      h = Math.min(h, stepSize(f * Math.hypot(..._cb), qm, sp0));
+      const E = rampStep(chargeAB, run.s, h, qm, f, fd);
+      // 전기력 충격량 q∫E dt (|q| = 1): 자기력 몫과 나눠서 qA와 비교한다
+      if (R && R.start) for (let k = 0; k < 3; k++) R.start.impE[k] += C.q * E[k] * h;
+      run.t += h;
+      const sp = Math.hypot(...run.s.v);
+      const last = run.trail[run.trail.length - 1];
+      if (Math.hypot(x[0] - last[0], x[1] - last[1], x[2] - last[2]) > 0.015) {
+        run.trail.push([...x]);
+        if (run.trail.length > TRAIL_MAX) run.trail.splice(0, run.trail.length - TRAIL_MAX);
+        run.trailDirty = true;
+      }
+      // 도선 안(ρ < ε)으로 들어가면 멈춘다 (3.8). 한 걸음에 지나쳐 버리지 않게 한 걸음 거리도 함께 본다.
+      const near = Math.max(EPS, sp * h);
+      if (mainScene.segs.length && wireDistance(mainScene.segs, x[0], x[1], x[2]) < near) run.stop = '도선에 닿아 멈춤 (도선 안을 지나는 궤적은 물리적으로 의미 없음)';
+      else if (mainScene.sols.length && solenoidWallDistance(mainScene.sols, x[0], x[1], x[2]) < near) run.stop = '솔레노이드 벽(감은 도선)에 닿아 멈춤';
+      else if (Math.hypot(x[0], x[1], x[2]) > 9) run.stop = '화면 밖 멀리 나가서 멈춤';
     }
-    // 도선 안(ρ < ε)으로 들어가면 멈춘다 (3.8). 한 걸음에 지나쳐 버리지 않게 한 걸음 거리도 함께 본다.
-    const near = Math.max(EPS, sp * h);
-    if (mainScene.segs.length && wireDistance(mainScene.segs, x[0], x[1], x[2]) < near) { run.stop = '도선에 닿아 멈춤 (도선 안을 지나는 궤적은 물리적으로 의미 없음)'; break; }
-    if (mainScene.sols.length && solenoidWallDistance(mainScene.sols, x[0], x[1], x[2]) < near) { run.stop = '솔레노이드 벽(감은 도선)에 닿아 멈춤'; break; }
-    if (Math.hypot(x[0], x[1], x[2]) > 9) { run.stop = '화면 밖 멀리 나가서 멈춤'; break; }
+    if (R) {
+      R.t += h;
+      Cur.f = rampF(R.t, R.tau, R.dir)[0];
+      if (R.start && !active) R.start.paused = true; // 전하를 멈춘 채로 지나간 구간이 있으면 Δp 비교를 하지 않는다
+      if (R.t >= R.tau - 1e-12) finishRamp();
+    }
+    left -= h; steps++;
+    if (active && run.stop) break;
   }
-  if (run.stop) { toast(run.stop); setPlaying(false); }
+  if (Cur.ramp) applyFieldFade();
+  if (active && run.stop) { toast(run.stop); setPlaying(false); }
 }
+
+// ---- 전류 끄기·켜기 (3.9 애니메이션)
+function startRamp(dir) {
+  const Cur = state.current, C = state.charge;
+  if (Cur.ramp) return;
+  if ((dir < 0 && Cur.f <= 0) || (dir > 0 && Cur.f >= 1)) { toast(dir < 0 ? '전류가 이미 꺼져 있습니다' : '전류가 이미 켜져 있습니다'); return; }
+  Cur.ramp = { dir, t: 0, tau: Cur.tau, start: null };
+  Cur.last = null;
+  if (C.placed) {
+    // 시작할 때의 위치·운동량과 qA(쿨롱)를 기억해 두었다가 끝나면 Δp와 비교한다
+    if (run && run.stop) resetRun();
+    setPlaying(true);
+    const x = chargePos(), v = chargeVel();
+    const a = sceneAB0(mainScene, x[0], x[1], x[2], new Float64Array(6));
+    Cur.ramp.start = { x: [...x], v: [...v], qA: [C.q * a[0], C.q * a[1], C.q * a[2]].map((c) => -dir * c), impE: [0, 0, 0], paused: false };
+  }
+  syncCurrentUI();
+}
+function finishRamp() {
+  const Cur = state.current, R = Cur.ramp, C = state.charge;
+  Cur.f = R.dir < 0 ? 0 : 1;
+  Cur.ramp = null;
+  if (R.start && run && !R.start.paused) {
+    const v = run.s.v;
+    // p = m v, |q| = 1 이므로 m = 1/(q/m)
+    Cur.last = { dir: R.dir, dp: [0, 1, 2].map((k) => (v[k] - R.start.v[k]) / C.qm), impE: R.start.impE, want: R.start.qA, moved: Math.hypot(...run.s.x.map((x, k) => x - R.start.x[k])) };
+  }
+  applyFieldFade();
+  syncCurrentUI();
+  updateNumbers();
+}
+function applyFieldFade() {
+  const f = state.current.f;
+  fadeU.value = f;
+  colorMat.uniforms.opacity.value = 0.88 * f;
+  contourAll.material.opacity = state.contour.opacity * f;
+  contourOne.material.opacity = f;
+}
+function syncCurrentUI() {
+  const Cur = state.current;
+  const badge = document.getElementById('current-badge');
+  badge.hidden = Cur.f >= 1 && !Cur.ramp;
+  badge.textContent = Cur.ramp ? `전류 ${Cur.ramp.dir < 0 ? '끄는' : '켜는'} 중: I = ${Math.round(Cur.f * 100)}% · E = −∂A/∂t` : `전류 꺼짐 (I = 0, A = B = 0)${Cur.f > 0 ? '' : ' · "전류 켜기"로 되돌림'}`;
+  const off = document.getElementById('cur-off'), on = document.getElementById('cur-on');
+  if (!off) return;
+  off.disabled = !!Cur.ramp || Cur.f <= 0;
+  on.disabled = !!Cur.ramp || Cur.f >= 1;
+  document.getElementById('s-tau').value = Cur.tau; document.getElementById('v-tau').textContent = `${Cur.tau.toFixed(1)}`;
+}
+function currentNumbers() {
+  const Cur = state.current, rows = [];
+  if (Cur.ramp || Cur.f < 1) rows.push(`<div class="imp">전류 I = ${Math.round(Cur.f * 100)}%${Cur.ramp ? (Cur.ramp.dir < 0 ? ' (끄는 중)' : ' (켜는 중)') : ''} <span class="dim">· 장 표시 밝기 ∝ I · 경로 적분 수치는 전류가 다 흐를 때 값</span></div>`);
+  if (Cur.last) {
+    const L = Cur.last;
+    const rel = Math.hypot(...L.impE.map((x, k) => x - L.want[k])) / Math.max(1e-12, Math.hypot(...L.want));
+    rows.push(`<div class="imp">전류를 ${L.dir < 0 ? '끈' : '켠'} 동안 전기력 충격량 q∫E dt = <b>${vecText(...L.impE)}</b></div>`);
+    rows.push(`<div class="imp">${L.dir < 0 ? '' : '−'}qA(쿨롱, 시작 위치) = <b>${vecText(...L.want)}</b> <span class="dim">(벡터 차이 ${rel.toExponential(1)} · 그동안 움직인 거리 ${num(L.moved)}: 전하가 움직이면 지나간 자리의 A를 따라 조금씩 달라짐)</span></div>`);
+    rows.push(`<div class="imp dim">운동량 전체 변화 Δp = ${vecText(...L.dp)} (자기력 qv×B 몫 포함. 정지한 전하면 위와 같음)</div>`);
+  }
+  return rows.join('');
+}
+
 let chargeNumTimer = 0;
 function updateCharge(dt) {
   const C = state.charge;
   const on = C.placed;
+  if (state.playing || state.current.ramp) {
+    advanceCharge(dt * C.speed);
+    if (state.current.ramp || (chargeNumTimer -= dt) <= 0) { chargeNumTimer = 0.2; syncCurrentUI(); updateNumbers(); }
+  }
   chargeKnob.visible = vTipKnob.visible = on;
-  if (!on) { vArrow.visible = fArrow.visible = pArrow.visible = false; chargeLabel.hidden = true; trailTube.count = 0; return; }
-  if (state.playing) advanceCharge(dt * C.speed);
+  if (!on) { vArrow.visible = fArrow.visible = pArrow.visible = eArrow.visible = false; chargeLabel.hidden = true; trailTube.count = 0; return; }
   const x = chargePos(), v = chargeVel();
   chargeKnob.children[0].material.color.setHex(C.q > 0 ? CHARGE_POS : CHARGE_NEG);
   trailTube.material.color.setHex(C.q > 0 ? 0xff9a8a : 0x9ac8ff);
@@ -1997,6 +2103,15 @@ function updateCharge(dt) {
   vTipKnob.visible = !state.playing && sp > 1e-6;
   // F = q v × B (q = ±1). 길이 ∝ √|F| (0.35·√|F|, 최대 1.8)
   sceneB(mainScene, x[0], x[1], x[2], _cb);
+  const fcur = state.current.f;
+  _cb[0] *= fcur; _cb[1] *= fcur; _cb[2] *= fcur;
+  // 전류를 끄거나 켜는 동안 유도 전기장 E = −ḟ A(쿨롱): 청록 화살표
+  if (state.current.ramp) {
+    sceneAB0(mainScene, x[0], x[1], x[2], _ca);
+    const fd = rampF(state.current.ramp.t, state.current.ramp.tau, state.current.ramp.dir)[1];
+    const E = [-fd * _ca[0], -fd * _ca[1], -fd * _ca[2]];
+    setArrow3(eArrow, x, E.map((e) => C.q * e), Math.min(1.8, 0.35 * Math.sqrt(Math.hypot(...E))));
+  } else eArrow.visible = false;
   const F = [C.q * (v[1] * _cb[2] - v[2] * _cb[1]), C.q * (v[2] * _cb[0] - v[0] * _cb[2]), C.q * (v[0] * _cb[1] - v[1] * _cb[0])];
   const Fm = Math.hypot(...F);
   const LF = Math.min(1.8, 0.35 * Math.sqrt(Fm));
@@ -2004,7 +2119,7 @@ function updateCharge(dt) {
   // 전류 끄기 충격량 Δp = q A(쿨롱) (3.9)
   if (C.impulse) {
     sceneAB0(mainScene, x[0], x[1], x[2], _ca);
-    const P = [C.q * _ca[0], C.q * _ca[1], C.q * _ca[2]];
+    const P = [C.q * fcur * _ca[0], C.q * fcur * _ca[1], C.q * fcur * _ca[2]]; // 남은 전류만큼
     setArrow3(pArrow, x, P, Math.min(1.8, 0.35 * Math.sqrt(Math.hypot(...P))));
   } else pArrow.visible = false;
   // 힘 화살표 끝에 라벨
@@ -2019,22 +2134,22 @@ function updateCharge(dt) {
   } else chargeLabel.hidden = true;
   if (run && run.trailDirty) { setTube(trailTube, run.trail, false); run.trailDirty = false; }
   if (!run) trailTube.count = 0;
-  // 수치 패널은 재생 중 0.2초마다
-  if (state.playing && (chargeNumTimer -= dt) <= 0) { chargeNumTimer = 0.2; updateNumbers(); }
 }
 function chargeNumbers() {
   const C = state.charge, x = chargePos(), v = chargeVel();
   sceneB(mainScene, x[0], x[1], x[2], _cb);
+  for (let k = 0; k < 3; k++) _cb[k] *= state.current.f;
   const B = Math.hypot(..._cb), sp = Math.hypot(...v);
   const F = Math.hypot(v[1] * _cb[2] - v[2] * _cb[1], v[2] * _cb[0] - v[0] * _cb[2], v[0] * _cb[1] - v[1] * _cb[0]);
   const rows = [`<div class="chg">시험 전하 q ${C.q > 0 ? '+' : '−'} · q/m = ${num(C.qm)} · <b>${state.playing ? '재생 중' : '정지'}</b> <span class="dim">(Enter)</span></div>`];
   rows.push(`<div class="chg">|v| = ${num(sp)} · |B| = ${num(B)} · ${state.playing ? '' : '재생 시 받을 힘 '}|F| = |qv×B| = <b>${num(F)}</b></div>`);
   if (B > 0 && sp > 0) rows.push(`<div class="chg dim">자이로 반지름 m v⊥/(|q|B) = ${num(Math.hypot(v[1] * _cb[2] - v[2] * _cb[1], v[2] * _cb[0] - v[0] * _cb[2], v[0] * _cb[1] - v[1] * _cb[0]) / B / (C.qm * B))} (이 자리의 B로)</div>`);
-  if (run) rows.push(`<div class="chg dim">t = ${num(run.t)} · |v|/|v₀| − 1 = ${run.v0 > 0 ? (sp / run.v0 - 1).toExponential(1) : '0'} (보리스: 속력 보존)</div>`);
+  if (run) rows.push(`<div class="chg dim">t = ${num(run.t)} · |v|/|v₀| − 1 = ${run.v0 > 0 ? (sp / run.v0 - 1).toExponential(1) : '0'} ${state.current.last || state.current.ramp ? '(전류를 끄고 켜는 동안은 E가 일을 해서 바뀜)' : '(보리스: 속력 보존)'}</div>`);
   if (run && run.stop) rows.push(`<div class="warn">⚠ ${run.stop}. "처음으로" 또는 재생.</div>`);
   if (C.impulse) {
     sceneAB0(mainScene, x[0], x[1], x[2], _ca);
-    rows.push(`<div class="imp">전류를 끄면 받을 충격량 Δp = qA(쿨롱) = ${vecText(C.q * _ca[0], C.q * _ca[1], C.q * _ca[2])} · |Δp| = <b>${num(Math.hypot(_ca[0], _ca[1], _ca[2]))}</b></div>`);
+    const fc = state.current.f;
+    rows.push(`<div class="imp">전류를 끄면 받을 충격량 Δp = qA(쿨롱) = ${vecText(C.q * fc * _ca[0], C.q * fc * _ca[1], C.q * fc * _ca[2])} · |Δp| = <b>${num(fc * Math.hypot(_ca[0], _ca[1], _ca[2]))}</b></div>`);
     rows.push(`<div class="imp dim">게이지 붓과 무관 (∂λ/∂t = 0이라 A′가 아니라 A의 변화량)${hasLongWire() ? '. 긴 직선 도선은 먼 되돌이 도선 때문에 큰 값' : ''}</div>`);
   }
   return rows.join('');
@@ -2265,6 +2380,8 @@ function setPresent(on) {
 }
 $('present-on').addEventListener('click', () => setPresent(true));
 $('present-off').addEventListener('click', () => setPresent(false));
+$('qr-on').addEventListener('click', () => { $('qr-box').hidden = false; });
+$('qr-box').addEventListener('click', () => { $('qr-box').hidden = true; });
 $('panel-toggle').addEventListener('click', () => togglePanel());
 
 function syncSectionUI() {
@@ -2388,8 +2505,12 @@ $('ch-clear').addEventListener('click', () => { setPlaying(false); state.charge.
 document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { state.charge.q = +b.dataset.q; syncChargeUI(); updateNumbers(); }));
 $('s-chqm').addEventListener('input', (e) => { state.charge.qm = Math.round(10 ** parseFloat(e.target.value) * 1000) / 1000; syncChargeUI(); updateNumbers(); });
 $('s-chsp').addEventListener('input', (e) => { state.charge.speed = parseFloat(e.target.value); syncChargeUI(); });
+$('cur-off').addEventListener('click', () => startRamp(-1));
+$('cur-on').addEventListener('click', () => startRamp(+1));
+$('s-tau').addEventListener('input', (e) => { state.current.tau = parseFloat(e.target.value); syncCurrentUI(); });
 $('ch-impulse').addEventListener('change', (e) => { state.charge.impulse = e.target.checked; updateNumbers(); });
 syncChargeUI();
+syncCurrentUI();
 
 // ---- 보기 전환, 공간 보기 패널
 document.querySelectorAll('[data-viewmode]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.viewmode)));

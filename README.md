@@ -46,7 +46,8 @@ npm test
 
 폰(폭 700px 이하)은 오른쪽 아래 "☰ 조작"으로 아래 서랍을 엽니다. 한 손가락 회전(편집 상태에서는 도구), 두 손가락 확대·이동, 길게 누르기 = 값 읽기.
 
-## GitHub Pages 백업
+## 배포 (GitHub Pages가 주, 라즈베리파이는 선택)
 
 `.github/workflows/pages.yml`이 `main`에 올라올 때마다(또는 Actions 탭 "Pages 백업"에서 수동 실행) 테스트를 돌리고 앱 파일만 Pages에 올린다.
 처음 한 번만 저장소 **Settings → Pages → Source를 "GitHub Actions"**로 바꾼다. 주소는 `https://potato03kth.github.io/VectViolence/` (https라서 서비스 워커 캐시도 동작한다).
+학생 접속 QR은 앱 카메라 칸의 "QR (학생 접속)" 버튼(`qr.svg`), 인쇄용은 `docs/qr.png`. 시연 노트북은 현장 네트워크에 기대지 않도록 로컬로 띄운다(위 "실행").
