@@ -114,3 +114,4 @@ body.edit-mode #mode-edit { background: #5c3a1d; border-color: #ffb060; }
 body.present #numbers { font-size: 1.05em; }
 #mode-badge { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 5px; background: #5c3a1d; border: 1px solid #ffb060; color: #ffd9a8; }
 #mode-badge[hidden] { display: none; }
+#numbers .warn { color: #ffcf6a; max-width: 380px; }

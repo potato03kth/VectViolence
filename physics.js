@@ -484,3 +484,31 @@ export function loopFlux(sc, loop, nr = 64, nt = 128, depth = 6) {
   }
   return flux;
 }
+
+// 조각 도선이 고리 면(평면 영역) 위에 놓여 있거나 아주 가까운가.
+// 그러면 B가 면 안에서 1/ρ로 커져 부호가 바뀌므로 칸 나누기로는 ∫B·da를 맞게 셀 수 없다(면을 뚫는 도선은 괜찮다).
+// tol: 면까지 거리 기준.
+export function wireNearSurface(sc, loop, tol) {
+  const { n, u, v } = loopBasis(loop);
+  const c = loop.c, a = loop.a, b = loop.b, segs = sc.segs;
+  for (let i = 0; i < segs.length; i += SEG_STRIDE) {
+    if (segs[i + 6] === 0) continue;
+    // 조각을 몇 점으로 나눠 확인 (조각이 면과 나란히 놓일 때만 문제가 된다)
+    for (let j = 0; j <= 8; j++) {
+      const t = j / 8;
+      const x = segs[i] + t * (segs[i + 3] - segs[i]) - c[0];
+      const y = segs[i + 1] + t * (segs[i + 4] - segs[i + 1]) - c[1];
+      const z = segs[i + 2] + t * (segs[i + 5] - segs[i + 2]) - c[2];
+      if (Math.abs(x * n[0] + y * n[1] + z * n[2]) > tol) continue;
+      const p = (x * u[0] + y * u[1] + z * u[2]) / a, q = (x * v[0] + y * v[1] + z * v[2]) / b;
+      const inside = loop.shape === 'rect' ? Math.abs(p) <= 1.02 && Math.abs(q) <= 1.02 : p * p + q * q <= 1.04;
+      if (inside) {
+        // 면과 거의 나란한 조각만 (면을 뚫는 조각은 B_n이 작아 괜찮다)
+        const dx = segs[i + 3] - segs[i], dy = segs[i + 4] - segs[i + 1], dz = segs[i + 5] - segs[i + 2];
+        const L = Math.hypot(dx, dy, dz) || 1;
+        if (Math.abs(dx * n[0] + dy * n[1] + dz * n[2]) / L < 0.5) return true;
+      }
+    }
+  }
+  return false;
+}

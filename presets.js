@@ -69,6 +69,8 @@ export const PRESETS = [
     key: 'ring',
     name: '원형 고리',
     build() { return [ring(1, 0, 64, 1)]; },
+    // 고리 도구 기본 위치: 도선 고리와 같은 면에 두면 면 적분이 도선을 스쳐 부정확하다. 조금 띄워 둔다 (보이기 여부는 그대로).
+    loop: { shape: 'circle', c: [0, 0, 0.4], a: 0.7, theta: 0, phi: 0 },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },
   },

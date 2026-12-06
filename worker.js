@@ -4,7 +4,7 @@
 // M4: 경로 적분 (3.7) — 고리 ∮A′·dl 과 면 ∫B·da, 열린 경로 ∫A′·dl 과 λ(끝) − λ(시작).
 import {
   makeScene, sceneAB, numericDivCurl, nearSolenoidWall, lambdaAt,
-  lineIntegral, loopPieces, openPathPieces, loopFlux,
+  lineIntegral, loopPieces, openPathPieces, loopFlux, wireNearSurface,
 } from './physics.js';
 
 let sc = makeScene();
@@ -44,6 +44,7 @@ self.onmessage = (e) => {
         if (dbuf) {
           numericDivCurl(sc, x, y, z, h, dc);
           dbuf[kd++] = dc[0];
+          // 오차 / |B| (그 점의 |B|가 기준값보다 작으면 기준값으로 나눈다: 메인 스레드에서)
           dbuf[kd++] = sc.sols.length && nearSolenoidWall(sc.sols, x, y, z, 2 * h)
             ? NaN
             : Math.hypot(dc[1] - out[3], dc[2] - out[4], dc[3] - out[5]);
@@ -66,7 +67,9 @@ self.onmessage = (e) => {
       const cells = Math.max(1024, Math.min(8192, Math.round(3e6 / Math.max(1, nSeg))));
       const nr = Math.max(16, Math.round(Math.sqrt(cells / 2)));
       const flux = loopFlux(sc, m.loop, nr, 2 * nr);
-      res.loop = { ...line, flux, cells: nr * 2 * nr };
+      // 칸 크기 정도 안에 면과 나란한 도선이 있으면 면 적분을 믿을 수 없다고 알린다
+      const cellSize = Math.max(m.loop.a, m.loop.b) / nr;
+      res.loop = { ...line, flux, cells: nr * 2 * nr, wireOnSurface: wireNearSurface(sc, m.loop, Math.max(0.01, cellSize)) };
     }
     if (m.path) {
       const line = lineIntegral(sc, openPathPieces(m.path), 256);

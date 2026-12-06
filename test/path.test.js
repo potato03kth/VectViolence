@@ -47,3 +47,13 @@ test('조각 도선(원형 고리, 평행 도선): ∮A·dl = 면 ∫B·da', () 
     assert.ok(Math.abs(line - flux) < 2e-3 * Math.max(Math.abs(line), 1e-3), `${line} vs ${flux}`);
   }
 });
+
+test('도선이 고리 면 위에 놓이면 알린다, 면을 뚫으면 알리지 않는다', async () => {
+  const { wireNearSurface } = await import('../physics.js');
+  const pts = [];
+  for (let k = 0; k < 64; k++) { const t = (2 * Math.PI * k) / 64; pts.push([Math.cos(t), Math.sin(t), 0]); }
+  const sc = makeScene({ segs: polylineToSegs(pts, 1, true) });
+  assert.equal(wireNearSurface(sc, { shape: 'ellipse', c: [0, 0, 0], a: 1.5, b: 1.5, theta: 0, phi: 0 }, 0.03), true);
+  assert.equal(wireNearSurface(sc, { shape: 'ellipse', c: [0, 0, 0.3], a: 1.5, b: 1.5, theta: 0, phi: 0 }, 0.03), false);
+  assert.equal(wireNearSurface(sc, { shape: 'ellipse', c: [1, 0, 0], a: 0.5, b: 0.5, theta: 90, phi: 90 }, 0.03), false);
+});

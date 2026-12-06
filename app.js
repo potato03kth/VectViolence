@@ -37,7 +37,7 @@ const state = {
   // M3, M4 (설계서 5, 6.1절)
   mode: 'view',       // 'view': 드래그 = 카메라 회전, 'edit': 드래그 = 도구
   tool: 'brush',      // 'brush' 게이지 붓 | 'loop' 고리 | 'path' 열린 경로
-  brush: { k: 1, w: 0.3 },
+  brush: { k: 2, w: 0.3 },
   hills: [],          // 게이지 언덕 [cx, cy, cz, k, w] (3.6)
   strokes: [],        // 붓질마다 찍힌 언덕 수 (되돌리기용)
   curlCheck: false,   // 수치 회전 검증 (3.3)
@@ -47,6 +47,7 @@ const state = {
 const PATH_HOME = JSON.parse(JSON.stringify(state.path));
 const DERIV_H = 1e-4; // 수치 미분 간격 (3.3, 3.4)
 const MAX_HILLS = 400;
+const CURL_TOL = 1e-3; // 수치 회전 검증 허용치 (M3 완료 기준)
 
 // ---------------------------------------------------------------- 지원 확인
 function fail() { document.getElementById('fallback').hidden = false; }
@@ -405,8 +406,9 @@ const bArrows = makeArrowMesh(B_COLOR, 0.006);
 // 언덕 중심: 작은 공. k > 0 주황, k < 0 하늘. 크기는 폭 w에 비례.
 const hillGeo = new THREE.SphereGeometry(1, 12, 8);
 const hillMats = [
-  new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.55, depthWrite: false }),
-  new THREE.MeshBasicMaterial({ color: 0x50b8ff, transparent: true, opacity: 0.55, depthWrite: false }),
+  // 언덕은 단면 위에 찍히므로 단면 색에 묻히지 않게 깊이 검사 없이 그린다
+  new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.6, depthWrite: false, depthTest: false }),
+  new THREE.MeshBasicMaterial({ color: 0x50b8ff, transparent: true, opacity: 0.6, depthWrite: false, depthTest: false }),
 ];
 const hillMeshes = hillMats.map((mat) => {
   const m = new THREE.InstancedMesh(hillGeo, mat, MAX_HILLS);
@@ -573,7 +575,7 @@ function percentile(arr, p) {
 
 // ---------------------------------------------------------------- 단면 데이터 → 그림
 let field = null; // { N, data: Float32Array(N*N*6), sec }
-const fieldStats = { A: 0, B: 0 };
+const fieldStats = { A: 0, B: 0, curl: null };
 let colorShift = 0;
 // 척도 고정: 켜면 지금의 색 최대값·상수·화살표 기준값을 붙잡아 둔다.
 // 꺼져 있으면 매번 단면 값의 98% 백분위수로 다시 맞추므로, 단면을 기울여 값이 통째로 커지거나 작아져도 색은 같아 보인다.
@@ -593,13 +595,15 @@ function computeStats() {
   // 3.3 수치 회전 검증: max |∇×A′ − B| / (|B|의 98% 값). 솔레노이드 벽(B가 끊기는 곳)은 뺀다.
   fieldStats.curl = null;
   if (field.deriv) {
+    // 점마다 |∇×A′ − B| / max(|B|, 기준값). 도선 바로 옆처럼 B가 큰 곳은 그 점의 |B|에 견준다.
     let mx = 0, skipped = 0;
     for (let k = 0; k < N * N; k++) {
       const e = field.deriv[k * 2 + 1];
       if (Number.isNaN(e)) { skipped++; continue; }
-      if (e > mx) mx = e;
+      const r = e / Math.max(magB[k], fieldStats.B);
+      if (r > mx) mx = r;
     }
-    fieldStats.curl = { rel: mx / fieldStats.B, skipped, n: N * N };
+    fieldStats.curl = { rel: mx, skipped, n: N * N };
   }
 }
 
@@ -1160,14 +1164,14 @@ function requestPaths() {
 
 // 수치 패널 (6.2: 왼쪽 위)
 function num(x) {
-  if (x === 0) return '0';
+  if (Math.abs(x) < 1e-8) return '0'; // 수치 잡음
   const a = Math.abs(x);
   if (a >= 1e-3 && a < 1e5) return x.toPrecision(5).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
   return x.toExponential(2).replace('e', '×10^').replace('+', '');
 }
 function diffText(a, b) {
   const m = Math.max(Math.abs(a), Math.abs(b));
-  if (m < 1e-9) return `차이 ${num(Math.abs(a - b))}`;
+  if (m < 1e-6) return '둘 다 0';
   return `상대 차이 ${(Math.abs(a - b) / m).toExponential(1)}`;
 }
 function updateNumbers() {
@@ -1179,7 +1183,8 @@ function updateNumbers() {
     const r = pathRes && pathRes.loop;
     rows.push(r
       ? `<div class="loopc">고리 ∮A′·dl = <b>${num(r.total)}</b></div>
-         <div class="loopc">면 ∫B·da = <b>${num(r.flux)}</b> <span class="dim">(${diffText(r.total, r.flux)})</span></div>`
+         <div class="loopc">면 ∫B·da = <b>${num(r.flux)}</b> <span class="dim">(${diffText(r.total, r.flux)})</span></div>
+         ${r.wireOnSurface ? '<div class="warn">⚠ 도선이 고리 면 위에 놓여 있어 면 적분이 맞지 않습니다. 고리를 띄우거나 기울이세요.</div>' : ''}`
       : '<div class="loopc">고리: 계산 중…</div>');
   }
   if (state.path.show) {
@@ -1193,7 +1198,7 @@ function updateNumbers() {
   if (state.curlCheck) {
     const c = fieldStats.curl;
     rows.push(c
-      ? `<div>수치 회전 검증: max|∇×A′ − B| / |B|<sub>기준</sub> = <b>${c.rel.toExponential(1)}</b>
+      ? `<div>수치 회전 검증: max |∇×A′ − B| / |B| = <b>${c.rel.toExponential(1)}</b> ${c.rel < CURL_TOL ? '✓' : '✗'} <span class="dim">(허용치 ${CURL_TOL})</span>
          <span class="dim">(단면 점 ${c.n - c.skipped}개${c.skipped ? `, 솔레노이드 벽 위 ${c.skipped}개 제외` : ''}, h = ${DERIV_H})</span></div>`
       : '<div>수치 회전 검증: 계산 중…</div>');
   }
