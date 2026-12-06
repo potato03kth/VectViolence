@@ -45,7 +45,13 @@
     <div class="space-only">
       <label class="chk"><input type="checkbox" id="sp-aLines"> <span class="sw sw-a"></span>A 유선 (A를 따라가는 선)</label>
       <label class="chk"><input type="checkbox" id="sp-aFlow"> A 흐름 (선 위의 빛, 빠를수록 |A| 큼)</label>
-      <label class="chk"><input type="checkbox" id="sp-aArrows"> A 화살표 (공간에 흩뿌림)</label>
+      <label class="chk"><input type="checkbox" id="sp-aArrows"> A 화살표 (수평 층 위 격자)</label>
+      <div id="arrow-opts">
+        <label class="slider">층 개수 <span id="v-layers"></span>
+          <input type="range" id="sp-layers" min="1" max="5" step="1"></label>
+        <label class="slider">층 높이 범위 <span id="v-span"></span>
+          <input type="range" id="sp-span" min="0.2" max="2" step="0.1"></label>
+      </div>
       <label class="chk"><input type="checkbox" id="sp-bLines"> <span class="sw sw-b"></span>B 자기력선 <kbd>B</kbd></label>
       <label class="slider">선 개수 <span id="v-density"></span>
         <input type="range" id="sp-density" min="1" max="3" step="1"></label>

@@ -28,7 +28,7 @@ if (window.innerWidth < window.innerHeight) HOME.pos.multiplyScalar(Math.min(1.8
 // ---------------------------------------------------------------- 상태
 const state = {
   view: 'space',      // 'space': A만 3D로 (기본) | 'section': 단면 모드
-  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2 },
+  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2, layers: 3, layerSpan: 1.5 },
   presetIndex: 0,
   options: { opposite: false, finite: false },
   section: { ...SECTION_XY },
@@ -634,7 +634,8 @@ function growGlowMesh(mesh, n) {
   if (n <= mesh.userData.max) return mesh;
   spaceGroup.remove(mesh);
   mesh.dispose();
-  return makeGlowMesh(mesh.geometry.deleteAttribute('aCol'), Math.ceil(n * 1.3));
+  const geo = mesh.geometry.deleteAttribute('aCol');
+  return mesh.userData.solid ? makeSolidMesh(geo, Math.ceil(n * 1.3)) : makeGlowMesh(geo, Math.ceil(n * 1.3));
 }
 const tubeGeo = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true).rotateX(Math.PI / 2);
 const flowGeo = new THREE.SphereGeometry(1, 8, 6);
@@ -643,8 +644,35 @@ const headGeo = new THREE.ConeGeometry(1, 1, 8).rotateX(Math.PI / 2).translate(0
 let aTubes = makeGlowMesh(tubeGeo, 20000);
 let bTubes = makeGlowMesh(tubeGeo, 8000);
 let flowMesh = makeGlowMesh(flowGeo, 3000);
-let shaftMesh = makeGlowMesh(shaftGeo, 1800);
-let headMesh = makeGlowMesh(headGeo, 1800);
+// 화살표는 불투명하게, 깊이를 써서 그린다 (겹친 곳이 하얗게 타지 않고 앞의 것이 뒤를 가린다).
+// 면 방향에 따라 살짝 음영을 줘서 원뿔·원기둥이 입체로 읽히게 한다.
+function solidMaterial() {
+  return new THREE.ShaderMaterial({
+    vertexShader: /* glsl */`
+      attribute vec4 aCol;
+      varying vec3 vCol;
+      varying float vShade;
+      void main() {
+        vec3 n = normalize(mat3(modelViewMatrix) * mat3(instanceMatrix) * normal);
+        vShade = 0.45 + 0.55 * abs(n.z);
+        vCol = aCol.rgb;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vCol;
+      varying float vShade;
+      void main() { gl_FragColor = vec4(vCol * vShade, 1.0); }`,
+  });
+}
+function makeSolidMesh(geo, max) {
+  const m = makeGlowMesh(geo, max);
+  m.material = solidMaterial();
+  m.renderOrder = 2;
+  m.userData.solid = true;
+  return m;
+}
+let shaftMesh = makeSolidMesh(shaftGeo, 1200);
+let headMesh = makeSolidMesh(headGeo, 1200);
 
 // 세기 → [0, 1] (로그)
 function magT(m, ref) {
@@ -768,13 +796,11 @@ function updateFlow(dt) {
   col.needsUpdate = true;
 }
 
-// 흩뿌린 3D 화살표
-function fillArrows3D(buf, ref) {
+// 층 화살표: 길이는 거의 고정(약한 곳도 방향이 보이게), 크기는 밝기(색)로. 머리는 작게.
+function fillArrows3D(buf, ref, spacing) {
   const n = buf.length / 6;
   shaftMesh = growGlowMesh(shaftMesh, n); headMesh = growGlowMesh(headMesh, n);
   const cs = shaftMesh.geometry.getAttribute('aCol'), ch = headMesh.geometry.getAttribute('aCol');
-  const step = (2 * SPACE_HALF) / Math.cbrt(n);
-  const Lmax = step * 0.85;
   const p = new THREE.Vector3(), d = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1), m4 = new THREE.Matrix4(), c = [0, 0, 0];
   let k = 0;
   for (let i = 0; i < n; i++) {
@@ -782,23 +808,28 @@ function fillArrows3D(buf, ref) {
     d.set(buf[6 * i + 3], buf[6 * i + 4], buf[6 * i + 5]);
     const m = d.length();
     const t = magT(m, ref);
-    if (t < 0.02) continue;
-    const L = Lmax * Math.min(1, m / ref);
-    if (L < 0.05) continue; // 너무 짧으면 화살표가 아니라 점으로 보인다
+    if (t <= 0) continue;
+    const L = spacing * 0.8 * (0.5 + 0.5 * t);
     d.multiplyScalar(1 / m);
     q.setFromUnitVectors(z, d);
-    const head = Math.min(0.12, L * 0.4), w = Math.min(0.022, L * 0.07);
+    const head = L * 0.32, w = L * 0.045;
     const base = p.clone().addScaledVector(d, -L / 2);
     s.set(w, w, L - head); m4.compose(base, q, s); shaftMesh.setMatrixAt(k, m4);
-    s.set(w * 3.2, w * 3.2, head); m4.compose(base.addScaledVector(d, L - head), q, s); headMesh.setMatrixAt(k, m4);
-    ramp(A_STOPS, t, c);
-    const a = 0.2 + 0.8 * t;
-    cs.setXYZW(k, c[0], c[1], c[2], a); ch.setXYZW(k, c[0], c[1], c[2], a);
+    s.set(w * 3, w * 3, head); m4.compose(base.addScaledVector(d, L - head), q, s); headMesh.setMatrixAt(k, m4);
+    ramp(A_STOPS, 0.15 + 0.85 * t, c);
+    cs.setXYZW(k, c[0], c[1], c[2], 1); ch.setXYZW(k, c[0], c[1], c[2], 1);
     k++;
   }
   shaftMesh.count = headMesh.count = k;
   for (const mm of [shaftMesh, headMesh]) mm.instanceMatrix.needsUpdate = true;
   cs.needsUpdate = ch.needsUpdate = true;
+}
+
+function arrowLayout() {
+  const S = state.space, n = isSmall ? 9 : 13, half = 2.2;
+  const zs = [];
+  for (let i = 0; i < S.layers; i++) zs.push(S.layers === 1 ? 0 : -S.layerSpan + (2 * S.layerSpan * i) / (S.layers - 1));
+  return { n, half, zs, spacing: (2 * half) / n };
 }
 
 function renderSpace() {
@@ -811,7 +842,7 @@ function renderSpace() {
   buildFlow(R.A);
   flowMesh.visible = S.aFlow;
   if (R.B && S.bLines) { bTubes = fillTubes(bTubes, R.B, B_STOPS, 0.006, 0.02, 0.25); bTubes.visible = true; } else bTubes.visible = false;
-  if (R.arrows && S.aArrows) { fillArrows3D(R.arrows, R.A.ref); shaftMesh.visible = headMesh.visible = true; } else shaftMesh.visible = headMesh.visible = false;
+  if (R.arrows && S.aArrows) { fillArrows3D(R.arrows, R.A.ref, arrowLayout().spacing); shaftMesh.visible = headMesh.visible = true; } else shaftMesh.visible = headMesh.visible = false;
   updateFlow(0);
   updateSpaceLegend();
 }
@@ -825,7 +856,7 @@ function updateSpaceLegend() {
   rows.push(`<div class="sl-bar"></div><div class="sl-ticks"><span>${fmt(R.A.ref * 10 ** -SPACE_DECADES)}</span><span>${fmt(R.A.ref * 10 ** (-SPACE_DECADES / 2))}</span><span>${fmt(R.A.ref)}</span></div>`);
   rows.push('<div class="small">선의 밝기·굵기 = |A| (로그 척도)</div>');
   if (S.aFlow) rows.push('<div class="small">흐르는 빛 = A 방향, 빠를수록 |A|가 큼</div>');
-  if (S.aArrows) rows.push('<div class="small">화살표 길이 ∝ |A| (최대값에서 자름)</div>');
+  if (S.aArrows) rows.push(`<div class="small">화살표: 수평 층 ${S.layers}장 (z = ${arrowLayout().zs.map((v) => v.toFixed(1)).join(', ')}), 밝기 = |A|</div>`);
   if (S.bLines) rows.push(`<div class="small"><span class="sw sw-b"></span>B 자기력선${R.B && R.B.off.length > 1 ? '' : ' (이 범위에 없음)'}</div>`);
   if (R.shift && Math.hypot(...R.shift) > 1e-3 * R.A.ref) rows.push(`<div class="small dim">큰 상수 A₀ = (${R.shift.map((x) => x.toFixed(1)).join(', ')})를 뺌: 상수는 게이지(λ = A₀·r), B와 무관</div>`);
   rows.push(`<div class="small dim">유선 ${R.A.off.length - 1}개 · 계산 ${R.ms.toFixed(0)} ms</div>`);
@@ -839,7 +870,7 @@ function requestSpace() {
     half: SPACE_HALF,
     dsepA: dens.dsepA * (isSmall ? 1.25 : 1), maxA: isSmall ? Math.round(dens.maxA * 0.6) : dens.maxA,
     wantB: S.bLines, dsepB: 0.3, maxB: 40,
-    arrowsN: S.aArrows ? (isSmall ? 7 : 10) : 0,
+    arrowsN: S.aArrows ? arrowLayout().n : 0, arrowHalf: arrowLayout().half, arrowZs: arrowLayout().zs,
     seedGrid: isSmall ? 12 : 16,
     shiftA: PRESETS[state.presetIndex].key === 'parallel',
   });
@@ -1765,17 +1796,22 @@ document.querySelectorAll('[data-viewmode]').forEach((b) => b.addEventListener('
 function setSpaceOpt(key, val) {
   state.space[key] = val;
   syncViewUI();
-  const needCalc = (key === 'bLines' && val && !(spaceRes && spaceRes.B)) || (key === 'aArrows' && val && !(spaceRes && spaceRes.arrows)) || key === 'density';
+  const needCalc = (key === 'bLines' && val && !(spaceRes && spaceRes.B)) || (key === 'aArrows' && val && !(spaceRes && spaceRes.arrows)) || key === 'density' || key === 'layers' || key === 'layerSpan';
   if (needCalc) requestSpace(); else renderSpace();
 }
 for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) {
   $(`sp-${key}`).addEventListener('change', (e) => setSpaceOpt(key, e.target.checked));
 }
 $('sp-density').addEventListener('input', (e) => setSpaceOpt('density', parseInt(e.target.value, 10)));
+$('sp-layers').addEventListener('input', (e) => setSpaceOpt('layers', parseInt(e.target.value, 10)));
+$('sp-span').addEventListener('input', (e) => setSpaceOpt('layerSpan', parseFloat(e.target.value)));
 function syncViewUI() {
   document.querySelectorAll('[data-viewmode]').forEach((b) => b.classList.toggle('active', b.dataset.viewmode === state.view));
   for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) $(`sp-${key}`).checked = state.space[key];
   $('sp-density').value = state.space.density;
+  $('sp-layers').value = state.space.layers; $('v-layers').textContent = `${state.space.layers}장`;
+  $('sp-span').value = state.space.layerSpan; $('v-span').textContent = `±${state.space.layerSpan.toFixed(1)}`;
+  $('arrow-opts').style.display = state.space.aArrows ? '' : 'none';
   $('v-density').textContent = ['', '성기게', '보통', '촘촘히'][state.space.density];
 }
 
