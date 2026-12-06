@@ -235,6 +235,26 @@
     <div class="dim small">켜면 단면 점마다 A′를 6번 더 계산합니다(느려짐). 결과는 왼쪽 위.</div>
   </section>
 
+  <section id="charge-panel">
+    <h2>시험 전하 · 재생/정지 <kbd>Enter</kbd></h2>
+    <div class="btn-row">
+      <button data-tool="charge" title="편집 상태: 단면을 누른 곳 = 위치, 끈 방향·길이 = 속도">전하 놓기</button>
+      <button id="ch-play">▶ 재생</button>
+      <button id="ch-reset" title="놓았던 위치와 속도로">처음으로</button>
+      <button id="ch-clear">지우기</button>
+    </div>
+    <div class="btn-row">
+      <button data-q="1">+ 전하</button>
+      <button data-q="-1">− 전하</button>
+    </div>
+    <label class="slider">q/m (클수록 작게 돈다) <span id="v-chqm"></span>
+      <input type="range" id="s-chqm" min="-2" max="0.5" step="0.05"></label>
+    <label class="slider">재생 속도 <span id="v-chsp"></span>
+      <input type="range" id="s-chsp" min="0.1" max="3" step="0.1"></label>
+    <label class="chk"><input type="checkbox" id="ch-impulse"> <span class="sw sw-p"></span>전류를 끄면 받을 충격량 Δp = qA (쿨롱, 3.9)</label>
+    <div class="dim small">놓은 뒤 전하(빨강 +, 파랑 −)나 v 화살표 끝(흰 공)을 끌어 고칩니다. 흰 화살표 = v, 보라 화살표 = F = qv×B(길이 ∝ √|F|). 정지 상태의 보라 화살표는 "재생 시 받을 힘"입니다: 정지한 전하는 힘을 받지 않습니다.</div>
+  </section>
+
   <section>
     <h2>카메라</h2>
     <div class="btn-row">
@@ -259,7 +279,6 @@
       <summary><h2>아직 없는 기능</h2></summary>
       <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
       <ul class="small">
-        <li>시험 전하, 재생/정지 <b>M8</b></li>
         <li>파이 배포, QR <b>M9</b></li>
       </ul>
     </details>
@@ -268,13 +287,14 @@
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>5</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
-    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>O</kbd> 단면 겹쳐 보기 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>L</kbd> 등고선 · <kbd>H</kbd> 값 읽기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>O</kbd> 단면 겹쳐 보기 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>L</kbd> 등고선 · <kbd>Enter</kbd> 재생/정지 · <kbd>H</kbd> 값 읽기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>
 
 <div id="toast" hidden></div>
 <div id="probe" class="hud" hidden></div>
+<div id="charge-label" class="hud" hidden></div>
 
 <div id="fallback" hidden>
   이 브라우저에서 WebGL 또는 모듈 워커를 쓸 수 없습니다. 최신 Chrome, Edge, Safari, Firefox로 열어 주세요.

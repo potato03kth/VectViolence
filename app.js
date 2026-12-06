@@ -4,7 +4,8 @@
 import * as THREE from './vendor/three.min.js';
 import { OrbitControls } from './vendor/three.min.js';
 import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX, SANDBOX_DEFAULT } from './presets.js';
-import { loopPieces, openPathPieces, samplePieces, loopBasis, makeScene, sceneAB } from './physics.js';
+import { loopPieces, openPathPieces, samplePieces, loopBasis, makeScene, sceneAB, sceneAB0, sceneB } from './physics.js';
+import { borisStep, stepSize, wireDistance, solenoidWallDistance } from './charge.js';
 import { contourThrough, contourLevels } from './contour.js';
 
 // ---------------------------------------------------------------- 상수
@@ -52,6 +53,9 @@ const state = {
   // M4b (설계서 3.10): 값 읽기, A_n 등고선
   probe: true,        // 호버 값 읽기 (폰은 길게 누르기)
   contour: { all: false, n: 16, opacity: 0.8, pick: null }, // pick = 한 줄이 지나는 단면 좌표 [s, t]
+  // M8 (설계서 3.8, 3.9): 시험 전하. x0, v0 = 놓은 위치와 속도. q = 부호(±1), qm = |q|/m
+  charge: { placed: false, x0: [0, 0, 0], v0: [0.8, 0, 0], q: 1, qm: 0.3, speed: 1, impulse: false },
+  playing: false,     // 재생/정지 (전역, Enter)
 };
 const PATH_HOME = JSON.parse(JSON.stringify(state.path));
 const DERIV_H = 1e-4; // 수치 미분 간격 (3.3, 3.4)
@@ -538,7 +542,8 @@ function setTube(mesh, pts, closed) {
   const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), mid = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1);
   const n = closed ? pts.length : pts.length - 1;
   let c = 0;
-  for (let i = 0; i < n && c < TUBE_MAX; i++) {
+  const cap = mesh.instanceMatrix.count;
+  for (let i = 0; i < n && c < cap; i++) {
     a.fromArray(pts[i]); b.fromArray(pts[(i + 1) % pts.length]);
     d.subVectors(b, a);
     const len = d.length();
@@ -1438,6 +1443,7 @@ function loadPreset(index, { keepView = true } = {}) {
   pool.setWires(segs, sols);
   setMainWires(segs, sols);
   buildWires(wires);
+  setPlaying(false); resetRun();
   state.section = { ...p.section };
   state.contour.pick = null;
   state.wireOpacity = p.wireOpacity ?? 1;
@@ -1602,13 +1608,14 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const knobs = [];
   if (state.loop.show) knobs.push(['loop', loopKnob]);
   if (state.path.show) for (const k of ['p0', 'm', 'p1']) knobs.push([k, pathKnobs[k]]);
+  if (state.charge.placed && !state.playing) { knobs.push(['charge', chargeKnob]); knobs.push(['vtip', vTipKnob]); }
   let best = null;
   for (const [name, g] of knobs) {
     const hit = raycaster.intersectObject(g.getObjectByName('hit'), false);
     if (hit.length && (!best || hit[0].distance < best.d)) best = { name, d: hit[0].distance };
   }
   if (best) {
-    const P = best.name === 'loop' ? state.loop.c : state.path[best.name];
+    const P = best.name === 'loop' ? state.loop.c : best.name === 'charge' ? chargePos() : best.name === 'vtip' ? vTipPos() : state.path[best.name];
     const grab = cameraPlaneHit(P);
     dragging = { kind: 'knob', name: best.name, offset: grab ? P.map((x, i) => x - grab[i]) : [0, 0, 0], anchor: [...P] };
   }
@@ -1643,6 +1650,10 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     syncSectionUI();
     previewSection();
     requestSection(true);
+  } else if (d.kind === 'knob' && (d.name === 'charge' || d.name === 'vtip')) {
+    // 시험 전하와 v 화살표 끝은 단면 위에서 움직인다 (단면 밖이면 카메라 쪽 평면)
+    const hit = sectionHit() || cameraPlaneHit(d.anchor);
+    if (hit) moveChargeKnob(d.name, clampBox(hit));
   } else if (d.kind === 'knob') {
     const hit = cameraPlaneHit(d.anchor);
     if (!hit) return;
@@ -1702,6 +1713,14 @@ function startTool(p) {
     setContourPick(p);
     return { kind: 'contour' };
   }
+  if (state.tool === 'charge') {
+    // 누른 곳 = 위치, 누른 채 끈 방향·길이 = 속도 v (3.8)
+    setPlaying(false);
+    const C = state.charge;
+    C.placed = true; C.x0 = p; C.v0 = [0, 0, 0];
+    resetRun();
+    return { kind: 'charge', p0: p };
+  }
   if (state.tool === 'path') {
     const d = { kind: 'path', before: JSON.parse(JSON.stringify(state.path)), p0: p };
     state.path = { show: true, p0: p, m: p, p1: p };
@@ -1719,6 +1738,9 @@ function moveTool(d, p) {
     moveKnob('loop', p);
   } else if (d.kind === 'contour') {
     setContourPick(p);
+  } else if (d.kind === 'charge') {
+    state.charge.v0 = p.map((x, i) => x - d.p0[i]);
+    resetRun();
   } else if (d.kind === 'path') {
     state.path.p1 = p;
     state.path.m = p.map((x, i) => 0.5 * (x + d.p0[i]));
@@ -1738,6 +1760,15 @@ function endTool(d) {
     if (Math.hypot(P.p1[0] - P.p0[0], P.p1[1] - P.p0[1], P.p1[2] - P.p0[2]) < 0.05) state.path = d.before;
     buildPath();
     requestPaths();
+  } else if (d.kind === 'charge') {
+    const C = state.charge;
+    if (Math.hypot(...C.v0) < 0.05) {
+      // 끌지 않고 누르기만 했으면 단면의 u 방향으로 기본 속도
+      const { u } = sectionBasis(state.section);
+      C.v0 = u.map((x) => 0.8 * x);
+      toast('누른 채 끌면 속도 v의 방향·크기를 정합니다');
+    }
+    resetRun();
   } else if (d.kind !== 'contour') requestPaths();
 }
 // 등고선 한 줄: 누른 점(단면 좌표)을 지나는 A_n 등고선
@@ -1833,6 +1864,7 @@ function updateNumbers() {
          <div class="pathc">λ(끝) − λ(시작) = <b>${num(r.dLambda)}</b></div>`
       : '<div class="pathc">열린 경로: 계산 중…</div>');
   }
+  if (state.charge.placed) rows.push(chargeNumbers());
   if (state.curlCheck) {
     const c = fieldStats.curl;
     rows.push(c
@@ -1853,6 +1885,171 @@ function rayLineParam(dir, anchor) {
 }
 // 계산 결과가 오기 전에 평면 테두리만 먼저 옮긴다 (손에 붙어 움직이게)
 function previewSection() { placeSectionGroup(state.section); }
+
+// ---------------------------------------------------------------- 시험 전하 (3.8, 3.9, M8)
+// 정지: 전하는 그 자리에 있고, v 화살표와 "재생 시 받을 힘" F = qv×B 화살표를 보인다 (정지한 전하는 실제로 힘을 받지 않는다).
+// 재생: 보리스 방식으로 움직인다(charge.js). 시간 간격은 ω·dt ≤ 0.05. 궤적 꼬리를 3D로 남긴다.
+// 힘은 B만 쓰므로 게이지 붓과 무관하다. 전류 끄기 충격량(3.9)은 쿨롱 게이지 A로 (A′가 아님).
+const CHARGE_POS = 0xff5a4a, CHARGE_NEG = 0x4aa8ff;
+const chargeKnob = makeKnob(CHARGE_POS, 0.075);
+const vTipKnob = makeKnob(0xffffff, 0.045);
+chargeKnob.visible = vTipKnob.visible = false;
+function makeArrow3(color) {
+  const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false });
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(shaftGeo, mat), head = new THREE.Mesh(headGeo, mat);
+  shaft.renderOrder = head.renderOrder = 7;
+  g.add(shaft, head);
+  g.visible = false;
+  scene.add(g);
+  return g;
+}
+const vArrow = makeArrow3(0xffffff), fArrow = makeArrow3(0xc58cff), pArrow = makeArrow3(0xffd24a);
+const _az = new THREE.Vector3(0, 0, 1), _ad = new THREE.Vector3();
+function setArrow3(g, o, d, L) {
+  const m = Math.hypot(d[0], d[1], d[2]);
+  if (!(L > 1e-4) || !(m > 0)) { g.visible = false; return; }
+  const [shaft, head] = g.children;
+  const w = 0.016 * lineScale(), hl = Math.min(0.13 * lineScale(), 0.45 * L);
+  g.position.set(o[0], o[1], o[2]);
+  g.quaternion.setFromUnitVectors(_az, _ad.set(d[0] / m, d[1] / m, d[2] / m));
+  shaft.scale.set(w, w, Math.max(1e-4, L - hl));
+  head.scale.set(w * 3.2, w * 3.2, hl);
+  head.position.set(0, 0, L - hl);
+  g.visible = true;
+}
+// 궤적 꼬리
+const TRAIL_MAX = 5000;
+const trailTube = new THREE.InstancedMesh(cylGeo, new THREE.MeshBasicMaterial({ color: 0xff9a8a, transparent: true, opacity: 0.75, depthWrite: false }), TRAIL_MAX);
+trailTube.count = 0; trailTube.frustumCulled = false; trailTube.renderOrder = 5; trailTube.userData.radius = 0.01;
+scene.add(trailTube);
+const chargeLabel = document.getElementById('charge-label');
+
+let run = null; // 재생 중이거나 재생하다 멈춘 상태: { s: {x, v}, t, trail, stop, trailDirty }
+function resetRun() { run = null; trailTube.count = 0; updateNumbers(); syncChargeUI(); }
+function chargePos() { return run ? run.s.x : state.charge.x0; }
+function chargeVel() { return run ? run.s.v : state.charge.v0; }
+function vTipPos() { const x = chargePos(), v = chargeVel(); return [x[0] + v[0], x[1] + v[1], x[2] + v[2]]; }
+function moveChargeKnob(name, P) {
+  const C = state.charge;
+  if (name === 'charge') {
+    const v = chargeVel();
+    C.x0 = P; C.v0 = [...v];
+  } else {
+    const x = chargePos();
+    C.x0 = [...x]; C.v0 = P.map((p, i) => p - x[i]);
+  }
+  resetRun();
+}
+function setPlaying(on) {
+  if (on && !state.charge.placed) { toast('먼저 시험 전하를 놓으세요: "전하 놓기" 도구로 단면을 누르고 끌기'); on = false; }
+  if (on && run && run.stop) resetRun(); // 멈춘 궤적에서 다시 재생하면 처음부터
+  state.playing = on;
+  syncChargeUI();
+  updateNumbers();
+}
+function togglePlay() { setPlaying(!state.playing); }
+
+const _cb = [0, 0, 0], _ca = new Float64Array(6);
+const chargeB = (x, y, z, out) => sceneB(mainScene, x, y, z, out);
+function advanceCharge(T) {
+  const C = state.charge;
+  if (!run) run = { s: { x: [...C.x0], v: [...C.v0] }, t: 0, trail: [[...C.x0]], stop: null, v0: Math.hypot(...C.v0), trailDirty: true };
+  if (run.stop) { setPlaying(false); return; }
+  const qm = C.q * C.qm;
+  let left = T, steps = 0;
+  while (left > 1e-12 && steps < 800) {
+    const x = run.s.x;
+    sceneB(mainScene, x[0], x[1], x[2], _cb);
+    const sp = Math.hypot(...run.s.v);
+    const h = Math.min(left, stepSize(Math.hypot(..._cb), qm, sp));
+    borisStep(chargeB, run.s, h, qm);
+    run.t += h; left -= h; steps++;
+    const last = run.trail[run.trail.length - 1];
+    if (Math.hypot(x[0] - last[0], x[1] - last[1], x[2] - last[2]) > 0.015) {
+      run.trail.push([...x]);
+      if (run.trail.length > TRAIL_MAX) run.trail.splice(0, run.trail.length - TRAIL_MAX);
+      run.trailDirty = true;
+    }
+    // 도선 안(ρ < ε)으로 들어가면 멈춘다 (3.8). 한 걸음에 지나쳐 버리지 않게 한 걸음 거리도 함께 본다.
+    const near = Math.max(EPS, sp * h);
+    if (mainScene.segs.length && wireDistance(mainScene.segs, x[0], x[1], x[2]) < near) { run.stop = '도선에 닿아 멈춤 (도선 안을 지나는 궤적은 물리적으로 의미 없음)'; break; }
+    if (mainScene.sols.length && solenoidWallDistance(mainScene.sols, x[0], x[1], x[2]) < near) { run.stop = '솔레노이드 벽(감은 도선)에 닿아 멈춤'; break; }
+    if (Math.hypot(x[0], x[1], x[2]) > 9) { run.stop = '화면 밖 멀리 나가서 멈춤'; break; }
+  }
+  if (run.stop) { toast(run.stop); setPlaying(false); }
+}
+let chargeNumTimer = 0;
+function updateCharge(dt) {
+  const C = state.charge;
+  const on = C.placed;
+  chargeKnob.visible = vTipKnob.visible = on;
+  if (!on) { vArrow.visible = fArrow.visible = pArrow.visible = false; chargeLabel.hidden = true; trailTube.count = 0; return; }
+  if (state.playing) advanceCharge(dt * C.speed);
+  const x = chargePos(), v = chargeVel();
+  chargeKnob.children[0].material.color.setHex(C.q > 0 ? CHARGE_POS : CHARGE_NEG);
+  trailTube.material.color.setHex(C.q > 0 ? 0xff9a8a : 0x9ac8ff);
+  chargeKnob.position.set(x[0], x[1], x[2]);
+  chargeKnob.scale.setScalar(lineScale());
+  const sp = Math.hypot(...v);
+  setArrow3(vArrow, x, v, sp);
+  vTipKnob.position.set(x[0] + v[0], x[1] + v[1], x[2] + v[2]);
+  vTipKnob.visible = !state.playing && sp > 1e-6;
+  // F = q v × B (q = ±1). 길이 ∝ √|F| (0.35·√|F|, 최대 1.8)
+  sceneB(mainScene, x[0], x[1], x[2], _cb);
+  const F = [C.q * (v[1] * _cb[2] - v[2] * _cb[1]), C.q * (v[2] * _cb[0] - v[0] * _cb[2]), C.q * (v[0] * _cb[1] - v[1] * _cb[0])];
+  const Fm = Math.hypot(...F);
+  const LF = Math.min(1.8, 0.35 * Math.sqrt(Fm));
+  setArrow3(fArrow, x, F, LF);
+  // 전류 끄기 충격량 Δp = q A(쿨롱) (3.9)
+  if (C.impulse) {
+    sceneAB0(mainScene, x[0], x[1], x[2], _ca);
+    const P = [C.q * _ca[0], C.q * _ca[1], C.q * _ca[2]];
+    setArrow3(pArrow, x, P, Math.min(1.8, 0.35 * Math.sqrt(Math.hypot(...P))));
+  } else pArrow.visible = false;
+  // 힘 화살표 끝에 라벨
+  if (fArrow.visible) {
+    const tip = new THREE.Vector3(x[0] + F[0] / Fm * LF, x[1] + F[1] / Fm * LF, x[2] + F[2] / Fm * LF).project(camera);
+    if (tip.z < 1) {
+      chargeLabel.textContent = state.playing ? 'F = qv×B' : '재생 시 받을 힘 F = qv×B';
+      chargeLabel.style.left = `${((tip.x + 1) / 2) * window.innerWidth + 8}px`;
+      chargeLabel.style.top = `${((1 - tip.y) / 2) * window.innerHeight - 10}px`;
+      chargeLabel.hidden = false;
+    } else chargeLabel.hidden = true;
+  } else chargeLabel.hidden = true;
+  if (run && run.trailDirty) { setTube(trailTube, run.trail, false); run.trailDirty = false; }
+  if (!run) trailTube.count = 0;
+  // 수치 패널은 재생 중 0.2초마다
+  if (state.playing && (chargeNumTimer -= dt) <= 0) { chargeNumTimer = 0.2; updateNumbers(); }
+}
+function chargeNumbers() {
+  const C = state.charge, x = chargePos(), v = chargeVel();
+  sceneB(mainScene, x[0], x[1], x[2], _cb);
+  const B = Math.hypot(..._cb), sp = Math.hypot(...v);
+  const F = Math.hypot(v[1] * _cb[2] - v[2] * _cb[1], v[2] * _cb[0] - v[0] * _cb[2], v[0] * _cb[1] - v[1] * _cb[0]);
+  const rows = [`<div class="chg">시험 전하 q ${C.q > 0 ? '+' : '−'} · q/m = ${num(C.qm)} · <b>${state.playing ? '재생 중' : '정지'}</b> <span class="dim">(Enter)</span></div>`];
+  rows.push(`<div class="chg">|v| = ${num(sp)} · |B| = ${num(B)} · ${state.playing ? '' : '재생 시 받을 힘 '}|F| = |qv×B| = <b>${num(F)}</b></div>`);
+  if (B > 0 && sp > 0) rows.push(`<div class="chg dim">자이로 반지름 m v⊥/(|q|B) = ${num(Math.hypot(v[1] * _cb[2] - v[2] * _cb[1], v[2] * _cb[0] - v[0] * _cb[2], v[0] * _cb[1] - v[1] * _cb[0]) / B / (C.qm * B))} (이 자리의 B로)</div>`);
+  if (run) rows.push(`<div class="chg dim">t = ${num(run.t)} · |v|/|v₀| − 1 = ${run.v0 > 0 ? (sp / run.v0 - 1).toExponential(1) : '0'} (보리스: 속력 보존)</div>`);
+  if (run && run.stop) rows.push(`<div class="warn">⚠ ${run.stop}. "처음으로" 또는 재생.</div>`);
+  if (C.impulse) {
+    sceneAB0(mainScene, x[0], x[1], x[2], _ca);
+    rows.push(`<div class="imp">전류를 끄면 받을 충격량 Δp = qA(쿨롱) = ${vecText(C.q * _ca[0], C.q * _ca[1], C.q * _ca[2])} · |Δp| = <b>${num(Math.hypot(_ca[0], _ca[1], _ca[2]))}</b></div>`);
+    rows.push(`<div class="imp dim">게이지 붓과 무관 (∂λ/∂t = 0이라 A′가 아니라 A의 변화량)${hasLongWire() ? '. 긴 직선 도선은 먼 되돌이 도선 때문에 큰 값' : ''}</div>`);
+  }
+  return rows.join('');
+}
+function syncChargeUI() {
+  const C = state.charge;
+  const b = document.getElementById('ch-play');
+  if (!b) return;
+  b.textContent = state.playing ? '⏸ 정지' : '▶ 재생';
+  b.classList.toggle('active', state.playing);
+  document.querySelectorAll('[data-q]').forEach((e) => e.classList.toggle('active', +e.dataset.q === C.q));
+  document.getElementById('s-chqm').value = Math.log10(C.qm); document.getElementById('v-chqm').textContent = num(C.qm);
+  document.getElementById('s-chsp').value = C.speed; document.getElementById('v-chsp').textContent = `${C.speed.toFixed(1)}×`;
+  document.getElementById('ch-impulse').checked = C.impulse;
+}
 
 // ---------------------------------------------------------------- 패널 UI
 const $ = (id) => document.getElementById(id);
@@ -1880,6 +2077,7 @@ function reloadWiresOnly(interactive = false) {
   pool.setWires(segs, sols);
   setMainWires(segs, sols);
   buildWires(wires);
+  setPlaying(false); resetRun();
   requestSection(interactive);
   requestPaths();
   if (state.view === 'space') requestSpace();
@@ -1950,6 +2148,8 @@ function setMode(mode) {
 }
 function setTool(tool) {
   state.tool = tool;
+  // 도구는 단면 위에서 쓴다: 단면이 없는 공간 보기면 단면 겹쳐 보기를 켠다
+  if (!sectionShown()) { setOverlay(true); toast('도구는 단면 위에서 씁니다: 단면 겹쳐 보기를 켰습니다 (O)'); }
   if (tool === 'loop' && !state.loop.show) { state.loop.show = true; buildLoop(); requestPaths(); }
   if (tool === 'path' && !state.path.show) { state.path.show = true; buildPath(); requestPaths(); }
   setMode('edit');
@@ -1962,6 +2162,7 @@ const TOOL_HINT = {
   loop: '단면을 누르면 고리 중심이 그리로 옵니다.',
   path: '단면 위를 누른 채 끌면 새 직선 경로.',
   contour: '단면을 누르면 그 점을 지나는 A_n 등고선 한 줄. 누른 채 끌면 따라 움직입니다.',
+  charge: '단면을 누른 곳 = 전하 위치, 누른 채 끈 방향·길이 = 속도 v. 놓은 뒤 공(전하)이나 흰 공(v 끝)을 끌어 고칩니다.',
 };
 function syncToolUI() {
   $('mode-view').classList.toggle('active', state.mode === 'view');
@@ -1970,7 +2171,7 @@ function syncToolUI() {
   document.querySelectorAll('.tool-opts').forEach((d) => { d.style.display = d.dataset.for === state.tool ? '' : 'none'; });
   const badge = $('mode-badge');
   badge.hidden = state.mode !== 'edit';
-  badge.textContent = `편집: ${{ brush: '게이지 붓', loop: '고리', path: '열린 경로', contour: '등고선 한 줄' }[state.tool]} · Space = 보기로`;
+  badge.textContent = `편집: ${{ brush: '게이지 붓', loop: '고리', path: '열린 경로', contour: '등고선 한 줄', charge: '시험 전하' }[state.tool]} · Space = 보기로`;
   $('tool-hint').textContent = state.mode === 'edit'
     ? `편집 중 (카메라 회전 잠김, 휠 확대·오른쪽 드래그 이동은 됨): ${TOOL_HINT[state.tool]}`
     : '보기 상태: 드래그 = 카메라 회전. 도구를 고르면 편집 상태가 됩니다.';
@@ -2180,6 +2381,16 @@ $('sb-reset').addEventListener('click', () => {
   sbChanged();
 });
 
+// ---- 시험 전하 패널 (M8)
+$('ch-play').addEventListener('click', togglePlay);
+$('ch-reset').addEventListener('click', () => { setPlaying(false); resetRun(); });
+$('ch-clear').addEventListener('click', () => { setPlaying(false); state.charge.placed = false; resetRun(); });
+document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { state.charge.q = +b.dataset.q; syncChargeUI(); updateNumbers(); }));
+$('s-chqm').addEventListener('input', (e) => { state.charge.qm = Math.round(10 ** parseFloat(e.target.value) * 1000) / 1000; syncChargeUI(); updateNumbers(); });
+$('s-chsp').addEventListener('input', (e) => { state.charge.speed = parseFloat(e.target.value); syncChargeUI(); });
+$('ch-impulse').addEventListener('change', (e) => { state.charge.impulse = e.target.checked; updateNumbers(); });
+syncChargeUI();
+
 // ---- 보기 전환, 공간 보기 패널
 document.querySelectorAll('[data-viewmode]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.viewmode)));
 function setSpaceOpt(key, val) {
@@ -2220,9 +2431,7 @@ function syncViewUI() {
 
 // ---------------------------------------------------------------- 아직 없는 기능 안내
 // 설계서 6.2의 단축키 중 아직 만들지 않은 것은 눌렀을 때 어느 단계 예정인지 알려 준다 (STATUS.md와 맞춘다).
-const PLANNED_KEYS = {
-  enter: '재생/정지 (시험 전하): M8 예정',
-};
+const PLANNED_KEYS = {};
 let toastTimer = 0;
 function toast(text) {
   const el = document.getElementById('toast');
@@ -2249,6 +2458,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 's') setView(state.view === 'space' ? 'section' : 'space');
   else if (k === 'b') setSpaceOpt('bLines', !state.space.bLines);
   else if (k === 'u') undoStroke();
+  else if (k === 'enter') { togglePlay(); e.preventDefault(); }
   else if (k === 'l') { if (!sectionShown()) toast('등고선은 단면 위에 그립니다: 단면 보기(S) 또는 단면 겹쳐 보기(O)'); setContourAll(!state.contour.all); }
   else if (k === 'o') { if (state.view !== 'space') toast('단면 겹쳐 보기는 A 공간 보기에서 (S)'); else setOverlay(!state.overlay); }
   else if (k === 'h') { setProbe(!state.probe); toast(state.probe ? '값 읽기 켬 (마우스를 단면 위에)' : '값 읽기 끔'); }
@@ -2298,6 +2508,7 @@ renderer.setAnimationLoop(() => {
   if (fogU.value > 0) { const D = camera.position.distanceTo(controls.target); fogRangeU.value.set(D - SPACE_HALF, D + SPACE_HALF); }
   updateDots(dt);
   if (state.view === 'space') updateFlow(dt);
+  updateCharge(dt);
   renderer.render(scene, camera);
 });
 
@@ -2322,4 +2533,4 @@ if ('serviceWorker' in navigator && window.isSecureContext && !location.search.i
 }
 
 // 디버그·테스트용
-window.__vv = { setView, setOverlay, setSpaceOpt, get spaceRes() { return spaceRes; }, get dirMesh() { return dirMesh; }, get pathRes() { return pathRes; }, get fieldStats() { return fieldStats; }, setMode, setTool, stamp, gaugeChanged, requestPaths, loopChanged, pathChanged, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
+window.__vv = { setView, setOverlay, setPlaying, get run() { return run; }, resetRun, setSpaceOpt, get spaceRes() { return spaceRes; }, get dirMesh() { return dirMesh; }, get pathRes() { return pathRes; }, get fieldStats() { return fieldStats; }, setMode, setTool, stamp, gaugeChanged, requestPaths, loopChanged, pathChanged, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };

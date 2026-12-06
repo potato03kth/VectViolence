@@ -186,3 +186,10 @@ body.present #present-off { display: block; }
 /* 발표 보기: 수치·범례 글자를 더 크게 */
 body.present #legend-arrows, body.present #space-legend { font-size: 1.05em; }
 body.present #probe { font-size: 1em; }
+
+/* M8: 시험 전하 */
+#charge-label { z-index: 3; color: #d9b8ff; font-size: 0.9em; white-space: nowrap; }
+#charge-label[hidden] { display: none; }
+#numbers .chg { color: #ffb4a8; }
+#numbers .imp { color: #ffd24a; }
+.sw-p { background: #ffd24a; }
