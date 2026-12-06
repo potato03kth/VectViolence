@@ -85,3 +85,17 @@ body.present #legend-bar, body.present #legend-ticks { height: 260px; }
 @media (max-width: 700px) {
   :root { --panel-w: 86vw; --font: 14px; }
 }
+
+#legend-arrows div.rel { display: block; margin-top: 6px; max-width: 360px; color: #ffd98a; }
+.planned summary { cursor: pointer; list-style: none; }
+.planned summary h2 { display: inline; }
+.planned summary::before { content: '▸ '; color: var(--dim); }
+.planned details[open] summary::before { content: '▾ '; }
+.planned ul { margin: 4px 0 0; padding-left: 18px; color: var(--dim); }
+.planned b { color: var(--fg); font-weight: 600; }
+#toast {
+  position: fixed; left: 50%; top: 18px; transform: translateX(-50%);
+  background: rgba(30, 34, 44, 0.95); border: 1px solid #444; border-radius: 8px;
+  padding: 6px 14px; pointer-events: none; z-index: 3;
+}
+#toast[hidden] { display: none; }

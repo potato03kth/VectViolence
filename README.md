@@ -1,6 +1,6 @@
 # 벡터 퍼텐셜 시각화 (VectViolence)
 
-설계서는 [DESIGN.md](DESIGN.md). 구현 작업 전에 먼저 읽는다.
+설계서는 [DESIGN.md](DESIGN.md). 구현 작업 전에 먼저 읽는다. 무엇이 완료·예정·계획 밖·버그인지는 [STATUS.md](STATUS.md).
 
 ## 실행
 

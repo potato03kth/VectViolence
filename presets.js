@@ -86,10 +86,11 @@ export const PRESETS = [
         return wires;
       }
       // 그리기 전용 고리: 화면 상자 높이만큼 같은 간격으로 (계산에는 쓰지 않는다)
-      const H = 4.5, wires = [];
-      const count = Math.floor(2 * H * nPerLen);
+      // 그림은 실제 감은 수보다 성기게(간격 0.3): 촘촘하면 안쪽 단면이 가려진다
+      const H = 4.5, gap = 0.3, wires = [];
+      const count = Math.floor((2 * H) / gap);
       for (let k = 0; k < count; k++) {
-        const w = ring(R, -H + (k + 0.5) / nPerLen, 48, 1);
+        const w = ring(R, -H + (k + 0.5) * gap, 48, 1);
         w.displayOnly = true;
         wires.push(w);
       }
@@ -101,6 +102,7 @@ export const PRESETS = [
     },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },
+    wireOpacity: 0.4, // 고리가 많아 단면을 가리기 쉬워 처음엔 흐리게 (슬라이더로 조절)
   },
   {
     key: 'helmholtz',

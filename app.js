@@ -12,7 +12,9 @@ const WIRE_RADIUS = 0.022;
 const EPS = 1e-3;            // 도선 반지름 ε (3.1, 3.2)
 const ARROW_DECADES = 2.5;   // 화살표 불투명도: 기준값 아래 몇 자릿수까지 보이게 할지
 const COLOR_DECADES = 3;     // 색: 대칭 로그 선형 구간 = vmax·10^-3
-const DOT_SPACING = 0.16;
+const DOT_SPACING = 0.3;
+const DOT_RADIUS = 0.02;      // 도선 반지름(0.022)과 비슷하게: 화살표를 가리지 않게
+const DIR_SPACING = 1.0;      // 전류 방향 화살표 간격 (애니메이션을 껐을 때)
 const DOT_SPEED = 0.6;       // 전류 1일 때 점의 속도 (장면 단위/초)
 const A_COLOR = new THREE.Color('#f2f2f2');
 const B_COLOR = new THREE.Color('#5dff7a');
@@ -29,6 +31,8 @@ const state = {
   section: { ...SECTION_XY },
   layers: { aArrow: false, bArrow: true, color: 'An', plane: true },
   grid: isSmall ? 40 : 60,
+  wireOpacity: 1,     // 도선 불투명도 (슬라이더). 무한장 솔레노이드는 처음 0.4
+  currentAnim: true, // 전류 흐름 애니메이션 (끄면 고정 방향 화살표)
 };
 
 // ---------------------------------------------------------------- 지원 확인
@@ -75,7 +79,34 @@ const wireMat = new THREE.MeshBasicMaterial({ color: 0xc98a52 });
 const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
 cylGeo.rotateX(Math.PI / 2); // 축을 z로
 const dotGeo = new THREE.SphereGeometry(1, 10, 8);
-const dotMat = new THREE.MeshBasicMaterial({ color: 0xfff1b0 });
+const dotMat = new THREE.MeshBasicMaterial({ color: 0xfff1b0, transparent: true, opacity: 0.6, depthWrite: false });
+// 전류 방향 화살표: 도선 위의 작은 원뿔, +z가 앞
+const dirGeo = new THREE.ConeGeometry(0.04, 0.1, 10).rotateX(Math.PI / 2);
+const dirMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.85 });
+let dirMesh = null;
+// 도선·전류 표시는 단면과 화살표 다음에 그린다(renderOrder 3): 반투명이어도 화살표에 덮이지 않고 그 위에 겹쳐 보인다.
+// 단면 아래(뒤)에 있는 도선은 색 단면이 쓰는 깊이에 가려진다.
+// 카메라 바로 옆(NEAR_FADE 안)의 도선·전류 표시는 흐리게: 원근 때문에 화면을 크게 가리고 방향이 엉뚱해 보인다.
+const NEAR_FADE = [0.6, 1.6]; // 카메라에서의 거리: 이 안쪽은 투명 → 바깥쪽은 원래 불투명도
+function addNearFade(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', 'varying float vCamDist;\nvoid main() {')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvCamDist = -mvPosition.z;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void main() {', 'varying float vCamDist;\nvoid main() {')
+      .replace('#include <opaque_fragment>',
+        `#include <opaque_fragment>\ngl_FragColor.a *= smoothstep(${NEAR_FADE[0].toFixed(2)}, ${NEAR_FADE[1].toFixed(2)}, vCamDist);`);
+  };
+  mat.transparent = true;
+}
+addNearFade(wireMat); addNearFade(dotMat); addNearFade(dirMat);
+function applyWireOpacity() {
+  const a = state.wireOpacity;
+  wireMat.opacity = a; wireMat.depthWrite = false; wireMat.needsUpdate = true; // 흐려진 가까운 도선이 뒤를 가리지 않게 깊이는 쓰지 않는다
+  dotMat.opacity = 0.6 * Math.max(0.4, a);
+  dirMat.opacity = Math.max(0.5, a);
+}
 let wireMesh = null, dotMesh = null;
 let dotPaths = []; // { pts: Float32Array(3n), cum: Float32Array(n), length, closed, I, count }
 let dotPhase = 0;
@@ -103,10 +134,8 @@ function buildWires(wires) {
   if (wireMesh) { wireGroup.remove(wireMesh); wireMesh.dispose(); }
   if (dotMesh) { wireGroup.remove(dotMesh); dotMesh.dispose(); }
   // 그리기 전용 도선(무한장 솔레노이드의 고리)은 반투명하게: 안쪽 단면이 가려지지 않게
-  const ghost = wires.length > 0 && wires.every((w) => w.displayOnly);
-  for (const [m, op] of [[wireMat, 0.28], [dotMat, 0.45]]) {
-    m.transparent = ghost; m.opacity = ghost ? op : 1; m.depthWrite = !ghost; m.needsUpdate = true;
-  }
+  if (dirMesh) { wireGroup.remove(dirMesh); dirMesh.dispose(); }
+  applyWireOpacity();
 
   // 화면 상자 안의 조각을 이어 붙여 경로를 만든다.
   const pieces = [];
@@ -158,6 +187,7 @@ function buildWires(wires) {
     wireMesh.setMatrixAt(i, mtx);
   });
   wireMesh.instanceMatrix.needsUpdate = true;
+  wireMesh.renderOrder = 3;
   wireGroup.add(wireMesh);
 
   let nDots = 0;
@@ -165,8 +195,53 @@ function buildWires(wires) {
   dotMesh = new THREE.InstancedMesh(dotGeo, dotMat, Math.max(1, nDots));
   dotMesh.count = nDots;
   dotMesh.frustumCulled = false;
+  dotMesh.renderOrder = 3;
   wireGroup.add(dotMesh);
   updateDots(0);
+
+  // 애니메이션을 껐을 때 쓰는 고정 방향 화살표
+  const dirs = [];
+  for (const p of dotPaths) {
+    const n = p.closed ? Math.max(2, Math.round(p.length / DIR_SPACING)) : Math.floor(p.length / DIR_SPACING);
+    const step = p.closed ? p.length / n : DIR_SPACING;
+    const start = p.closed ? 0 : (p.length - (n - 1) * step) / 2;
+    for (let j = 0; j < n; j++) dirs.push([p, start + j * step]);
+  }
+  dirMesh = new THREE.InstancedMesh(dirGeo, dirMat, Math.max(1, dirs.length));
+  dirMesh.count = dirs.length;
+  const pos = new THREE.Vector3(), tan = new THREE.Vector3(), dq = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), zAxis = new THREE.Vector3(0, 0, 1), m4 = new THREE.Matrix4();
+  dirs.forEach(([p, sArc], i) => {
+    pathPoint(p, sArc, pos, tan);
+    if (p.I < 0) tan.negate();
+    dq.setFromUnitVectors(zAxis, tan);
+    m4.compose(pos, dq, one);
+    dirMesh.setMatrixAt(i, m4);
+  });
+  dirMesh.instanceMatrix.needsUpdate = true;
+  dirMesh.renderOrder = 3;
+  wireGroup.add(dirMesh);
+  applyCurrentStyle();
+}
+
+// 경로 위 호 길이 sArc의 점과 (조각) 접선
+function pathPoint(p, sArc, pos, tan) {
+  let lo = 0, hi = p.segs - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (p.cum[mid] <= sArc) lo = mid; else hi = mid - 1; }
+  const a = lo * 3, b = ((lo + 1) % p.n) * 3;
+  const segLen = p.cum[lo + 1] - p.cum[lo];
+  const t = segLen > 0 ? Math.min(1, (sArc - p.cum[lo]) / segLen) : 0;
+  pos.set(
+    p.pts[a] + t * (p.pts[b] - p.pts[a]),
+    p.pts[a + 1] + t * (p.pts[b + 1] - p.pts[a + 1]),
+    p.pts[a + 2] + t * (p.pts[b + 2] - p.pts[a + 2]),
+  );
+  if (tan) tan.set(p.pts[b] - p.pts[a], p.pts[b + 1] - p.pts[a + 1], p.pts[b + 2] - p.pts[a + 2]).normalize();
+}
+
+// 전류 표시: 흐르는 점(애니메이션) 또는 고정 화살표
+function applyCurrentStyle() {
+  if (dotMesh) dotMesh.visible = state.currentAnim;
+  if (dirMesh) dirMesh.visible = !state.currentAnim;
 }
 
 function addDotPath(points, closed, I) {
@@ -186,8 +261,9 @@ function addDotPath(points, closed, I) {
 }
 
 const _m = new THREE.Matrix4();
+const _v = new THREE.Vector3();
 function updateDots(dt) {
-  if (!dotMesh) return;
+  if (!dotMesh || !dotMesh.visible) return;
   dotPhase += dt * DOT_SPEED;
   let k = 0;
   for (const p of dotPaths) {
@@ -196,19 +272,10 @@ function updateDots(dt) {
     for (let j = 0; j < p.count; j++) {
       let sArc = (j * p.spacing + shift) % period;
       if (sArc < 0) sArc += period;
-      const r = sArc > p.length ? 0 : 0.032; // 열린 경로의 끝을 넘은 점은 숨김
-      // 이분 탐색으로 조각 찾기
-      let lo = 0, hi = p.segs - 1;
-      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (p.cum[mid] <= sArc) lo = mid; else hi = mid - 1; }
-      const a = lo * 3, b = ((lo + 1) % p.n) * 3;
-      const segLen = p.cum[lo + 1] - p.cum[lo];
-      const t = segLen > 0 ? Math.min(1, (sArc - p.cum[lo]) / segLen) : 0;
+      const r = sArc > p.length ? 0 : DOT_RADIUS; // 열린 경로의 끝을 넘은 점은 숨김
+      pathPoint(p, sArc, _v, null);
       _m.makeScale(r, r, r);
-      _m.setPosition(
-        p.pts[a] + t * (p.pts[b] - p.pts[a]),
-        p.pts[a + 1] + t * (p.pts[b + 1] - p.pts[a + 1]),
-        p.pts[a + 2] + t * (p.pts[b + 2] - p.pts[a + 2]),
-      );
+      _m.setPosition(_v);
       dotMesh.setMatrixAt(k++, _m);
     }
   }
@@ -234,7 +301,7 @@ scene.add(sectionGroup);
 const MAX_GRID = 100;
 let colorTex = null;
 const colorMat = new THREE.MeshBasicMaterial({
-  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false,
+  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: true, // 깊이를 써서 단면 뒤 도선을 가린다
 });
 const colorMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), colorMat);
 colorMesh.renderOrder = 1;
@@ -363,6 +430,9 @@ function percentile(arr, p) {
 let field = null; // { N, data: Float32Array(N*N*6), sec }
 const fieldStats = { A: 0, B: 0 };
 let colorShift = 0;
+// 척도 고정: 켜면 지금의 색 최대값·상수·화살표 기준값을 붙잡아 둔다.
+// 꺼져 있으면 매번 단면 값의 98% 백분위수로 다시 맞추므로, 단면을 기울여 값이 통째로 커지거나 작아져도 색은 같아 보인다.
+let scaleLock = null; // { An: {vmax, shift}, Bn: {vmax}, A, B }
 
 function computeStats() {
   const { N, data } = field;
@@ -398,7 +468,11 @@ function renderField() {
     // A_n에 큰 상수가 얹혀 있으면(긴 직선 도선: 로그 발산하는 기준값) 색이 한 가지로 뭉개진다.
     // 상수를 더하고 빼는 것은 게이지 자유도라 물리와 무관하므로(설계서 3.5, 13절) 중앙값을 빼고 범례에 밝힌다.
     colorShift = 0;
-    if (which === 'An') {
+    const locked = scaleLock && scaleLock[which];
+    if (locked) {
+      colorShift = locked.shift || 0;
+      if (colorShift) for (let k = 0; k < vals.length; k++) vals[k] -= colorShift;
+    } else if (which === 'An') {
       const med = percentile(vals, 0.5);
       const spread = percentile(vals.map((x) => Math.abs(x - med)), 0.9);
       if (Math.abs(med) > 2 * spread) {
@@ -408,7 +482,8 @@ function renderField() {
     }
     const absVals = vals.map(Math.abs);
     const ref = which === 'An' ? fieldStats.A : fieldStats.B;
-    vmax = Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
+    vmax = locked ? locked.vmax : Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
+    if (scaleLock && !locked) scaleLock[which] = { vmax, shift: colorShift };
     const rgba = new Uint8Array(N * N * 4);
     const rgb = [0, 0, 0];
     for (let k = 0; k < N * N; k++) {
@@ -435,8 +510,9 @@ function renderField() {
 
   // --- 평면 안 성분 화살표
   const spacing = N > 1 ? (2 * HALF) / (N - 1) : 1;
-  fillArrows(aArrows, state.layers.aArrow, 0, fieldStats.A, spacing);
-  fillArrows(bArrows, state.layers.bArrow, 3, fieldStats.B, spacing);
+  if (scaleLock) { scaleLock.A ??= fieldStats.A; scaleLock.B ??= fieldStats.B; }
+  fillArrows(aArrows, state.layers.aArrow, 0, scaleLock ? scaleLock.A : fieldStats.A, spacing);
+  fillArrows(bArrows, state.layers.bArrow, 3, scaleLock ? scaleLock.B : fieldStats.B, spacing);
   updateArrowLegend();
 
   function fillArrows(mesh, on, off, ref, spacing) {
@@ -514,6 +590,7 @@ function updateLegend(which, vmax) {
     d.textContent = (v > 0 ? '+' : '') + fmt(v);
     ticks.appendChild(d);
   }
+  document.getElementById('legend-lock').textContent = scaleLock ? '척도 고정됨 (K)' : '척도: 화면마다 자동 (K로 고정)';
 }
 function updateArrowLegend() {
   const el = document.getElementById('legend-arrows');
@@ -521,6 +598,13 @@ function updateArrowLegend() {
   if (state.layers.aArrow) rows.push(`<div><span class="sw sw-a"></span>A 평면 안 성분 · 기준 |A| = ${fmt(fieldStats.A)}</div>`);
   if (state.layers.bArrow) rows.push(`<div><span class="sw sw-b"></span>B 평면 안 성분 · 기준 |B| = ${fmt(fieldStats.B)}</div>`);
   if (rows.length) rows.push(`<div class="dim">화살표 길이 고정, 밝기 ∝ log(크기) · ${ARROW_DECADES}자릿수</div>`);
+  // 짝 레이어의 관계 (B = ∇×A 를 단면에서 읽는 법)
+  const c = state.layers.color;
+  if (state.layers.aArrow && c === 'Bn') {
+    rows.push('<div class="rel">B<sub>n</sub> = 평면 안 A의 회전 (∂<sub>u</sub>A<sub>v</sub> − ∂<sub>v</sub>A<sub>u</sub>): 흰 화살표가 도는 곳의 색이 B<sub>n</sub></div>');
+  } else if (state.layers.bArrow && c === 'An') {
+    rows.push('<div class="rel">초록 B 화살표는 A<sub>n</sub> 색의 등고선을 따라간다 (도선이 단면을 곧게 뚫을 때 정확히, 그 밖에는 근사)</div>');
+  }
   el.innerHTML = rows.join('');
 }
 
@@ -608,6 +692,9 @@ function loadPreset(index, { keepView = true } = {}) {
   pool.setWires(segs, sols);
   buildWires(wires);
   state.section = { ...p.section };
+  state.wireOpacity = p.wireOpacity ?? 1;
+  applyWireOpacity();
+  if (scaleLock) { scaleLock = null; $('l-lock').checked = false; }
   state.layers = { ...state.layers, ...p.layers };
   syncUI();
   requestSection();
@@ -749,7 +836,32 @@ $('s-grid').addEventListener('change', (e) => { state.grid = parseInt(e.target.v
 for (const key of ['aArrow', 'bArrow']) {
   $(`l-${key}`).addEventListener('change', (e) => { state.layers[key] = e.target.checked; renderField(); });
 }
+document.querySelectorAll('[data-pair]').forEach((b) => b.addEventListener('click', () => {
+  const pair = b.dataset.pair;
+  state.layers.aArrow = pair === 'curl';
+  state.layers.bArrow = pair === 'contour';
+  state.layers.color = pair === 'curl' ? 'Bn' : 'An';
+  syncUI();
+  renderField();
+}));
 $('l-plane').addEventListener('change', (e) => { state.layers.plane = e.target.checked; applyPlaneVisibility(); });
+$('s-wire').addEventListener('input', (e) => {
+  state.wireOpacity = parseFloat(e.target.value);
+  $('v-wire').textContent = state.wireOpacity.toFixed(2);
+  applyWireOpacity();
+});
+function setCurrentAnim(on) {
+  state.currentAnim = on;
+  $('l-current').checked = on;
+  applyCurrentStyle();
+}
+$('l-current').addEventListener('change', (e) => setCurrentAnim(e.target.checked));
+function setScaleLock(on) {
+  scaleLock = on ? {} : null;
+  $('l-lock').checked = on;
+  renderField();
+}
+$('l-lock').addEventListener('change', (e) => setScaleLock(e.target.checked));
 document.querySelectorAll('input[name=l-color]').forEach((r) =>
   r.addEventListener('change', () => { state.layers.color = r.value; renderField(); }));
 function applyPlaneVisibility() {
@@ -787,10 +899,31 @@ function syncUI() {
   $('l-aArrow').checked = state.layers.aArrow;
   $('l-bArrow').checked = state.layers.bArrow;
   $('l-plane').checked = state.layers.plane;
+  $('l-current').checked = state.currentAnim;
+  $('s-wire').value = state.wireOpacity; $('v-wire').textContent = state.wireOpacity.toFixed(2);
   document.querySelectorAll('input[name=l-color]').forEach((r) => { r.checked = r.value === state.layers.color; });
   $('s-grid').value = state.grid; $('v-grid').textContent = state.grid;
   applyPlaneVisibility();
   syncSectionUI();
+}
+
+// ---------------------------------------------------------------- 아직 없는 기능 안내
+// 설계서 6.2의 단축키 중 아직 만들지 않은 것은 눌렀을 때 어느 단계 예정인지 알려 준다 (STATUS.md와 맞춘다).
+const PLANNED_KEYS = {
+  '5': '샌드박스 프리셋: M6 예정',
+  ' ': '보기/편집 전환: M3 예정 (게이지 붓과 함께)',
+  c: '쿨롱 게이지로 되돌리기: M3 예정',
+  s: '공간 모드: M5 예정',
+  l: '등고선 그리기: M4b 예정',
+  enter: '재생/정지 (시험 전하): M8 예정',
+};
+let toastTimer = 0;
+function toast(text) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
 }
 
 // ---------------------------------------------------------------- 단축키 (6.2)
@@ -802,6 +935,9 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'r') cameraPreset('home');
   else if (k === 'p') { document.body.classList.toggle('present'); onResize(); }
   else if (k === 'q') togglePanel();
+  else if (k === 'k') setScaleLock(!scaleLock);
+  else if (k === 'i') setCurrentAnim(!state.currentAnim);
+  else if (PLANNED_KEYS[k]) { toast(PLANNED_KEYS[k]); if (k === ' ') e.preventDefault(); }
   else if (k === 'z') setPlane('xy');
   else if (k === 'x') setPlane('yz');
   else if (k === 'y') setPlane('zx');
@@ -859,4 +995,4 @@ if ('serviceWorker' in navigator && window.isSecureContext && !location.search.i
 }
 
 // 디버그·테스트용
-window.__vv = { state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
+window.__vv = { get dirMesh() { return dirMesh; }, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
