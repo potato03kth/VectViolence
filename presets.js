@@ -6,6 +6,7 @@ export const SEG_STRIDE = 7;
 // 닫힌 꺾은선 목록을 physics.js 조각 배열로 바꾼다.
 export function wiresToSegments(wires) {
   let n = 0;
+  wires = wires.filter((w) => !w.displayOnly); // 그리기 전용 도선은 계산에서 뺀다
   for (const w of wires) n += w.closed ? w.points.length : w.points.length - 1;
   const segs = new Float64Array(n * SEG_STRIDE);
   let o = 0;
@@ -19,6 +20,12 @@ export function wiresToSegments(wires) {
     }
   }
   return segs;
+}
+
+// 프리셋의 해석해 솔레노이드 목록을 physics.js 배열로
+export function presetSolenoids(preset, opt) {
+  const list = preset.solenoids ? preset.solenoids(opt) : [];
+  return new Float64Array(list.flat());
 }
 
 function ring(R, z, n = 64, I = 1, cx = 0, cy = 0) {
@@ -68,11 +75,29 @@ export const PRESETS = [
   {
     key: 'solenoid',
     name: '솔레노이드',
-    build() {
-      const N = 20, R = 0.6, len = 3;
-      const wires = [];
-      for (let k = 0; k < N; k++) wires.push(ring(R, -len / 2 + (len * (k + 0.5)) / N, 64, 1));
+    // 기본은 무한장 솔레노이드(해석해, physics.js addSolenoidAB): 바깥 B가 정확히 0.
+    // 옵션 finite: 고리 20개를 쌓은 유한 솔레노이드(조각 합). 바깥에 되돌이 자기장이 남는다.
+    options: { finite: false },
+    build(opt) {
+      const R = 0.6, nPerLen = 20 / 3;
+      if (opt.finite) {
+        const N = 20, len = 3, wires = [];
+        for (let k = 0; k < N; k++) wires.push(ring(R, -len / 2 + (len * (k + 0.5)) / N, 64, 1));
+        return wires;
+      }
+      // 그리기 전용 고리: 화면 상자 높이만큼 같은 간격으로 (계산에는 쓰지 않는다)
+      const H = 4.5, wires = [];
+      const count = Math.floor(2 * H * nPerLen);
+      for (let k = 0; k < count; k++) {
+        const w = ring(R, -H + (k + 0.5) / nPerLen, 48, 1);
+        w.displayOnly = true;
+        wires.push(w);
+      }
       return wires;
+    },
+    // [cx, cy, cz, ax, ay, az, R, nI] (physics.js SOL_STRIDE)
+    solenoids(opt) {
+      return opt.finite ? [] : [[0, 0, 0, 0, 0, 1, 0.6, 20 / 3]];
     },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },

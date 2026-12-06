@@ -26,7 +26,7 @@ npm test
 | `app.js` | three.js 장면, 단면 평면, 화살표·색, 조작과 단축키 |
 | `worker.js` | 단면 격자 위 A, B 계산 (웹 워커 여러 개가 행을 나눠 맡음) |
 | `physics.js` | 직선 조각의 A, B 닫힌 식 (설계서 3절) |
-| `presets.js` | 프리셋 도선 형상과 기본 단면·레이어 |
+| `presets.js` | 프리셋 도선 형상과 기본 단면·레이어. 솔레노이드는 기본이 무한장(해석해), 옵션으로 유한(고리 20개) |
 | `sw.js` | 서비스 워커 (아래 캐시) |
 | `vendor/three.min.js` | three.js에서 app.js가 쓰는 것과 OrbitControls만 묶은 파일. `tools/build-vendor.sh`로 다시 만든다 |
 

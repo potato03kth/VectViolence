@@ -133,3 +133,46 @@ export function concatSegs(...list) {
   for (const s of list) { out.set(s, o); o += s.length; }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// 무한장 솔레노이드 (해석해). 조각 합으로는 끝이 있는 솔레노이드만 만들 수 있어 바깥에 되돌이 자기장이 남는다.
+// 아하로노프-봄 장면(1절 6번)에서 "바깥 B = 0"을 정확히 보이려고 닫힌 식을 따로 둔다.
+// 표현: Float64Array, 솔레노이드당 8개 [cx, cy, cz, ax, ay, az, R, nI]
+//   (c: 축 위 한 점, a: 축 방향 단위벡터, R: 반지름, nI: 단위 길이당 감은 수 × 전류. a 방향으로 오른손 감기)
+// μ0 = 4π (μ0/4π = 1 단위).
+//   안쪽 s < R:  A = (μ0 nI s / 2) φ̂,       B = μ0 nI â
+//   바깥 s > R:  A = (μ0 nI R² / (2s)) φ̂,   B = 0
+// A는 쿨롱 게이지(∇·A = 0)를 만족한다(φ̂ 방향이고 크기가 s에만 의존). 전류(φ̂ 방향 면전류)도 보존된다(3.5).
+// 장은 선형이라 조각 도선의 장에 그대로 더하면 된다.
+export const SOL_STRIDE = 8;
+
+// out[0..2] += A, out[3..5] += B
+export function addSolenoidAB(sols, x, y, z, out) {
+  const n = sols.length;
+  const mu0 = 4 * Math.PI;
+  for (let i = 0; i < n; i += SOL_STRIDE) {
+    const ax = sols[i + 3], ay = sols[i + 4], az = sols[i + 5];
+    const R = sols[i + 6], nI = sols[i + 7];
+    const dx = x - sols[i], dy = y - sols[i + 1], dz = z - sols[i + 2];
+    const t = ax * dx + ay * dy + az * dz;
+    // 축에서 장점까지의 수직 벡터 ρ
+    const px = dx - t * ax, py = dy - t * ay, pz = dz - t * az;
+    const s2 = px * px + py * py + pz * pz;
+    const s = Math.sqrt(s2);
+    if (s < R) {
+      // A = (μ0 nI / 2) (â × ρ)   (크기 μ0 nI s / 2, φ̂ 방향)
+      const k = (mu0 * nI) / 2;
+      out[0] += k * (ay * pz - az * py);
+      out[1] += k * (az * px - ax * pz);
+      out[2] += k * (ax * py - ay * px);
+      out[3] += mu0 * nI * ax; out[4] += mu0 * nI * ay; out[5] += mu0 * nI * az;
+    } else {
+      // A = (μ0 nI R² / 2) (â × ρ) / s²
+      const k = (mu0 * nI * R * R) / (2 * s2);
+      out[0] += k * (ay * pz - az * py);
+      out[1] += k * (az * px - ax * pz);
+      out[2] += k * (ax * py - ay * px);
+    }
+  }
+  return out;
+}

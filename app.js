@@ -3,7 +3,7 @@
 // 카메라 회전은 재계산을 부르지 않는다. 재계산은 도선·단면·격자가 바뀔 때만.
 import * as THREE from './vendor/three.min.js';
 import { OrbitControls } from './vendor/three.min.js';
-import { PRESETS, wiresToSegments, SECTION_XY, SECTION_YZ, SECTION_ZX } from './presets.js';
+import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX } from './presets.js';
 
 // ---------------------------------------------------------------- 상수
 const HALF = 2.5;            // 단면 사각형 반너비 (장면 단위)
@@ -25,7 +25,7 @@ if (window.innerWidth < window.innerHeight) HOME.pos.multiplyScalar(Math.min(1.8
 // ---------------------------------------------------------------- 상태
 const state = {
   presetIndex: 0,
-  options: { opposite: false },
+  options: { opposite: false, finite: false },
   section: { ...SECTION_XY },
   layers: { aArrow: false, bArrow: true, color: 'An', plane: true },
   grid: isSmall ? 40 : 60,
@@ -102,6 +102,11 @@ function clipSegment(a, b, B) {
 function buildWires(wires) {
   if (wireMesh) { wireGroup.remove(wireMesh); wireMesh.dispose(); }
   if (dotMesh) { wireGroup.remove(dotMesh); dotMesh.dispose(); }
+  // 그리기 전용 도선(무한장 솔레노이드의 고리)은 반투명하게: 안쪽 단면이 가려지지 않게
+  const ghost = wires.length > 0 && wires.every((w) => w.displayOnly);
+  for (const [m, op] of [[wireMat, 0.28], [dotMat, 0.45]]) {
+    m.transparent = ghost; m.opacity = ghost ? op : 1; m.depthWrite = !ghost; m.needsUpdate = true;
+  }
 
   // 화면 상자 안의 조각을 이어 붙여 경로를 만든다.
   const pieces = [];
@@ -535,8 +540,8 @@ class FieldPool {
     this.nextId = 1;
     this.onResult = null;
   }
-  setWires(segs) {
-    for (const w of this.workers) w.postMessage({ type: 'wires', segs });
+  setWires(segs, sols) {
+    for (const w of this.workers) w.postMessage({ type: 'wires', segs, sols });
   }
   request(sec, N) {
     this.pending = { sec: { ...sec }, N };
@@ -572,7 +577,7 @@ class FieldPool {
 
 const nWorkers = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
 const pool = new FieldPool(nWorkers);
-let lastMs = 0, segCount = 0;
+let lastMs = 0, segCount = 0, solCount = 0;
 let interactiveTimer = 0;
 pool.onResult = (res) => {
   const fullSize = res.N === state.grid;
@@ -598,8 +603,9 @@ function loadPreset(index, { keepView = true } = {}) {
   const p = PRESETS[index];
   const wires = p.build(state.options);
   const segs = wiresToSegments(wires);
-  segCount = segs.length / 7;
-  pool.setWires(segs);
+  const sols = presetSolenoids(p, state.options);
+  segCount = segs.length / 7; solCount = sols.length / 8;
+  pool.setWires(segs, sols);
   buildWires(wires);
   state.section = { ...p.section };
   state.layers = { ...state.layers, ...p.layers };
@@ -612,9 +618,10 @@ function updateInfo(res) {
   const p = PRESETS[state.presetIndex];
   let name = p.name;
   if (p.key === 'parallel') name += state.options.opposite ? ' (반대 방향)' : ' (같은 방향)';
+  if (p.key === 'solenoid') name += state.options.finite ? ' (유한, 고리 20개)' : ' (무한장)';
   document.getElementById('info-preset').textContent = name;
   document.getElementById('info-stats').textContent =
-    `조각 ${segCount} · 격자 ${res.N}×${res.N} · 계산 ${res.ms.toFixed(0)} ms (워커 ${nWorkers})`;
+    `${solCount ? `무한장 솔레노이드 ${solCount} (해석해) · ` : ''}조각 ${segCount} · 격자 ${res.N}×${res.N} · 계산 ${res.ms.toFixed(0)} ms (워커 ${nWorkers})`;
 }
 
 // ---------------------------------------------------------------- 카메라 이동
@@ -699,15 +706,21 @@ PRESETS.forEach((p, i) => {
   b.addEventListener('click', () => loadPreset(i));
   presetBox.appendChild(b);
 });
+$('opt-finite').addEventListener('change', (e) => {
+  state.options.finite = e.target.checked;
+  if (PRESETS[state.presetIndex].key === 'solenoid') reloadWiresOnly();
+});
 $('opt-opposite').addEventListener('change', (e) => {
   state.options.opposite = e.target.checked;
   if (PRESETS[state.presetIndex].key === 'parallel') reloadWiresOnly();
 });
 function reloadWiresOnly() {
-  const wires = PRESETS[state.presetIndex].build(state.options);
+  const p = PRESETS[state.presetIndex];
+  const wires = p.build(state.options);
   const segs = wiresToSegments(wires);
-  segCount = segs.length / 7;
-  pool.setWires(segs);
+  const sols = presetSolenoids(p, state.options);
+  segCount = segs.length / 7; solCount = sols.length / 8;
+  pool.setWires(segs, sols);
   buildWires(wires);
   requestSection();
 }
@@ -769,6 +782,8 @@ function syncUI() {
   const isParallel = PRESETS[state.presetIndex].key === 'parallel';
   $('opt-opposite-wrap').style.display = isParallel ? '' : 'none';
   $('opt-opposite').checked = state.options.opposite;
+  $('opt-finite-wrap').style.display = PRESETS[state.presetIndex].key === 'solenoid' ? '' : 'none';
+  $('opt-finite').checked = state.options.finite;
   $('l-aArrow').checked = state.layers.aArrow;
   $('l-bArrow').checked = state.layers.bArrow;
   $('l-plane').checked = state.layers.plane;
