@@ -46,6 +46,7 @@
       <label class="chk"><input type="checkbox" id="sp-aLines"> <span class="sw sw-a"></span>A 유선 (A를 따라가는 선)</label>
       <label class="chk"><input type="checkbox" id="sp-aFlow"> A 흐름 (선 위의 빛, 빠를수록 |A| 큼)</label>
       <label class="chk"><input type="checkbox" id="sp-aArrows"> A 화살표</label>
+      <label class="chk"><input type="checkbox" id="sp-bArrows"> <span class="sw sw-b"></span>B 화살표 (A 화살표와 같은 자리)</label>
       <div id="arrow-opts">
         <div class="btn-row">
           <button data-arrowmode="scatter" title="공간 전체에 흩뿌림, 길이 ∝ |A|">공간에 흩뿌리기</button>
@@ -65,7 +66,13 @@
         <input type="range" id="sp-lineop" min="0.1" max="1" step="0.05"></label>
       <label class="slider">선 개수 <span id="v-density"></span>
         <input type="range" id="sp-density" min="1" max="3" step="1"></label>
-      <div class="dim small">게이지 붓·고리·열린 경로는 단면 보기에서 씁니다. 붓질한 λ는 여기에도 그대로 반영됩니다.</div>
+      <label class="chk"><input type="checkbox" id="sp-fog"> 깊이 흐림 (먼 것일수록 어둡게)</label>
+      <div id="fog-opts">
+        <label class="slider">흐림 세기 <span id="v-fogamt"></span>
+          <input type="range" id="sp-fogamt" min="0.1" max="1" step="0.05"></label>
+      </div>
+      <label class="chk"><input type="checkbox" id="sp-overlay"> 단면 겹쳐 보기 <kbd>O</kbd></label>
+      <div class="dim small">켜면 단면(색·화살표·등고선)과 게이지 붓·고리·열린 경로·값 읽기를 이 보기에서도 씁니다. 붓질한 λ는 끄고 있어도 여기에 반영됩니다.</div>
     </div>
   </section>
 
@@ -213,7 +220,7 @@
       <summary><h2>아직 없는 기능</h2></summary>
       <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
       <ul class="small">
-        <li>공간 보기의 게이지 붓·경로 도구, 발표 보기 굵기 <b>M5 나머지</b></li>
+        <li>발표 보기 굵기 <b>M7</b></li>
         <li>샌드박스 (도선 추가) <b>M6</b></li>
         <li>폰 화면(아래 서랍, 터치), 발표 보기 마무리 <b>M7</b></li>
         <li>시험 전하, 재생/정지 <b>M8</b></li>
@@ -225,7 +232,7 @@
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
-    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>L</kbd> 등고선 · <kbd>H</kbd> 값 읽기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>O</kbd> 단면 겹쳐 보기 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>L</kbd> 등고선 · <kbd>H</kbd> 값 읽기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>

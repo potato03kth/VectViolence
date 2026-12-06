@@ -141,3 +141,12 @@ body.space-view #space-legend { display: block; }
 #probe .pa b { color: #ffffff; }
 #probe .pb { color: #9dffb0; }
 button:disabled { opacity: 0.45; cursor: default; }
+
+/* M5 나머지: 공간 보기 + 단면 겹쳐 보기 */
+body.space-view.overlay .section-only { display: block !important; }
+body.space-view.overlay #legend,
+body.space-view.overlay #numbers { display: block !important; }
+body.space-view.overlay #mode-badge:not([hidden]) { display: inline-block !important; }
+body.space-view.overlay #space-legend { left: auto; right: calc(var(--panel-w) + 16px); }
+body.space-view.overlay.panel-closed #space-legend,
+body.space-view.overlay.present #space-legend { right: 14px; }
