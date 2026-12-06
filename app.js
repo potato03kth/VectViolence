@@ -152,7 +152,10 @@ function clipSegment(a, b, B) {
   };
 }
 
+let lastWires = [];
 function buildWires(wires) {
+  lastWires = wires;
+  const WR = WIRE_RADIUS * lineScale();
   if (wireMesh) { wireGroup.remove(wireMesh); wireMesh.dispose(); }
   if (dotMesh) { wireGroup.remove(dotMesh); dotMesh.dispose(); }
   // 그리기 전용 도선(무한장 솔레노이드의 고리)은 반투명하게: 안쪽 단면이 가려지지 않게
@@ -204,7 +207,7 @@ function buildWires(wires) {
     q.setFromUnitVectors(z, dir);
     mid.addVectors(va, vb).multiplyScalar(0.5);
     // 이음매가 벌어지지 않게 살짝 길게
-    s.set(WIRE_RADIUS, WIRE_RADIUS, len + WIRE_RADIUS * 0.8);
+    s.set(WR, WR, len + WR * 0.8);
     mtx.compose(mid, q, s);
     wireMesh.setMatrixAt(i, mtx);
   });
@@ -294,7 +297,7 @@ function updateDots(dt) {
     for (let j = 0; j < p.count; j++) {
       let sArc = (j * p.spacing + shift) % period;
       if (sArc < 0) sArc += period;
-      const r = sArc > p.length ? 0 : DOT_RADIUS; // 열린 경로의 끝을 넘은 점은 숨김
+      const r = sArc > p.length ? 0 : DOT_RADIUS * lineScale(); // 열린 경로의 끝을 넘은 점은 숨김
       pathPoint(p, sArc, _v, null);
       _m.makeScale(r, r, r);
       _m.setPosition(_v);
@@ -529,7 +532,7 @@ function makeTube(color, radius) {
   return mesh;
 }
 function setTube(mesh, pts, closed) {
-  const r = mesh.userData.radius;
+  const r = mesh.userData.radius * lineScale();
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
   const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), mid = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1);
   const n = closed ? pts.length : pts.length - 1;
@@ -857,7 +860,7 @@ function updateFlow(dt) {
       // 열린 선은 양 끝에서 서서히 나타나고 사라진다
       let fade = 1;
       if (!F.closed) { const u = t / F.T; fade = Math.min(1, u * 8, (1 - u) * 8); }
-      const r = 0.008 + 0.014 * tt;
+      const r = (0.008 + 0.014 * tt) * lineScale();
       _fq.setFromUnitVectors(_fz, _fd.normalize());
       _fs.set(r, r, r * 4);
       _fm.compose(_fp, _fq, _fs);
@@ -893,7 +896,7 @@ function fillArrows3D(set, buf, ref, mode, stops = A_STOPS) {
     if (scatter && L < 0.05) continue; // 너무 짧으면 화살표가 아니라 점으로 보인다
     d.multiplyScalar(1 / m);
     q.setFromUnitVectors(z, d);
-    const head = L * 0.32, w = L * 0.045;
+    const head = L * 0.32, w = L * 0.045 * lineScale();
     const base = p.clone().addScaledVector(d, -L / 2);
     s.set(w, w, L - head); m4.compose(base, q, s); shaftMesh.setMatrixAt(k, m4);
     s.set(w * 3, w * 3, head); m4.compose(base.addScaledVector(d, L - head), q, s); headMesh.setMatrixAt(k, m4);
@@ -919,11 +922,12 @@ function renderSpace() {
   spaceGroup.visible = on;
   const AS = arrowSets.A, BS = arrowSets.B;
   if (!R || !R.A) { aTubes.count = bTubes.count = flowMesh.count = AS.shaft.count = AS.head.count = BS.shaft.count = BS.head.count = 0; updateSpaceLegend(); return; }
-  aTubes = fillTubes(aTubes, R.A, A_STOPS, 0.004, 0.018, 0.05);
+  const ls = lineScale();
+  aTubes = fillTubes(aTubes, R.A, A_STOPS, 0.004 * ls, 0.018 * ls, 0.05);
   aTubes.visible = S.aLines;
   buildFlow(R.A);
   flowMesh.visible = S.aFlow;
-  if (R.B && S.bLines) { bTubes = fillTubes(bTubes, R.B, B_STOPS, 0.006, 0.02, 0.25); bTubes.visible = true; } else bTubes.visible = false;
+  if (R.B && S.bLines) { bTubes = fillTubes(bTubes, R.B, B_STOPS, 0.006 * ls, 0.02 * ls, 0.25); bTubes.visible = true; } else bTubes.visible = false;
   if (R.arrows && S.aArrows) { fillArrows3D(AS, R.arrows, R.A.ref, R.arrowMode); AS.shaft.visible = AS.head.visible = true; } else AS.shaft.visible = AS.head.visible = false;
   if (R.arrowsB && S.bArrows) { fillArrows3D(BS, R.arrowsB, R.refB, R.arrowMode, B_STOPS); BS.shaft.visible = BS.head.visible = true; } else BS.shaft.visible = BS.head.visible = false;
   updateFlow(0);
@@ -1122,7 +1126,7 @@ function renderField() {
   function fillArrows(mesh, on, off, ref, spacing) {
     mesh.visible = on;
     if (!on) return;
-    const len = spacing * 0.78;
+    const len = spacing * 0.78, wid = len * Math.min(1.6, lineScale()); // 발표 보기: 화살표를 굵게 (길이는 그대로, 겹치지 않게)
     const mat = mesh.instanceMatrix.array;
     const alpha = mesh.geometry.getAttribute('aAlpha');
     let c = 0;
@@ -1141,7 +1145,7 @@ function renderField() {
         const p = c * 16;
         // 평면 좌표계에서: 열 0 = 방향·길이, 열 1 = 옆 방향·길이, 열 2 = z, 열 3 = 위치
         mat[p] = du * len; mat[p + 1] = dv * len; mat[p + 2] = 0; mat[p + 3] = 0;
-        mat[p + 4] = -dv * len; mat[p + 5] = du * len; mat[p + 6] = 0; mat[p + 7] = 0;
+        mat[p + 4] = -dv * wid; mat[p + 5] = du * wid; mat[p + 6] = 0; mat[p + 7] = 0;
         mat[p + 8] = 0; mat[p + 9] = 0; mat[p + 10] = 1; mat[p + 11] = 0;
         mat[p + 12] = x; mat[p + 13] = y; mat[p + 14] = 0; mat[p + 15] = 1;
         alpha.array[c] = Math.min(1, a);
@@ -1586,6 +1590,9 @@ const clampBox = (p) => p.map((x) => THREE.MathUtils.clamp(x, -3, 3));
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
+  // 도구를 쓰는 중에 두 번째 손가락이 닿으면(두 손가락 확대·이동) 도구를 끝낸다
+  if (dragging) { if (!e.isPrimary) endDrag(); return; }
+  if (!e.isPrimary) return;
   if (!sectionShown()) return; // 단면이 없는 공간 보기에는 끌 손잡이가 없다 (드래그 = 카메라)
   setPointer(e);
   raycaster.setFromCamera(pointer, camera);
@@ -2038,9 +2045,24 @@ document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('clic
 function togglePanel(force) {
   const closed = force ?? !document.body.classList.contains('panel-closed');
   document.body.classList.toggle('panel-closed', closed);
-  $('panel-toggle').textContent = closed ? '☰' : '▶';
+  $('panel-toggle').textContent = isDrawer() ? (closed ? '☰ 조작' : '▼ 닫기') : (closed ? '☰' : '▶');
   onResize();
 }
+// 폰 세로 화면(폭 700px 이하): 조작 패널이 아래 서랍 (6.3)
+function isDrawer() { return window.innerWidth <= 700; }
+// 발표 보기 (P, 6.2): 패널을 숨기고 글자·선·화살표를 키운다
+function setPresent(on) {
+  document.body.classList.toggle('present', on);
+  onResize();
+  buildWires(lastWires);
+  buildLoop(); buildPath();
+  if (field) renderField();
+  if (spaceRes) renderSpace();
+  hideProbe();
+  if (on) toast(isDrawer() ? '발표 보기: 오른쪽 위 ✕ 로 나갑니다' : '발표 보기: P 또는 오른쪽 위 ✕ 로 나갑니다');
+}
+$('present-on').addEventListener('click', () => setPresent(true));
+$('present-off').addEventListener('click', () => setPresent(false));
 $('panel-toggle').addEventListener('click', () => togglePanel());
 
 function syncSectionUI() {
@@ -2134,7 +2156,7 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k >= '1' && k <= String(PRESETS.length)) { loadPreset(parseInt(k, 10) - 1); e.preventDefault(); }
   else if (k === 'r') cameraPreset('home');
-  else if (k === 'p') { document.body.classList.toggle('present'); onResize(); }
+  else if (k === 'p') setPresent(!document.body.classList.contains('present'));
   else if (k === 'q') togglePanel();
   else if (k === 'k') setScaleLock(!scaleLock);
   else if (k === 'i') setCurrentAnim(!state.currentAnim);
@@ -2158,14 +2180,23 @@ function onResize() {
   const W = window.innerWidth, H = window.innerHeight;
   camera.aspect = W / H;
   const panelOpen = !document.body.classList.contains('panel-closed') && !document.body.classList.contains('present');
-  const P = panelOpen && W > 700 ? document.getElementById('panel').offsetWidth : 0;
-  camera.aspect = (W + P) / H;
+  const P = panelOpen && !isDrawer() ? document.getElementById('panel').offsetWidth : 0;
+  // 폰 서랍이 열려 있으면 장면 중심을 서랍 위쪽 영역 가운데로
+  const Pv = panelOpen && isDrawer() ? document.getElementById('panel').offsetHeight : 0;
+  camera.aspect = (W + P) / (H + Pv);
+  // 세로 시야각은 전체 틀(H + Pv) 기준이라, 서랍 위 영역(H − Pv)에 원래 시야 45°가 들어오게 넓힌다
+  camera.fov = Pv > 0 ? 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(22.5)) * (H + Pv) / Math.max(1, H - Pv))) : 45;
   if (P > 0) camera.setViewOffset(W + P, H, P, 0, W, H);
+  else if (Pv > 0) camera.setViewOffset(W, H + Pv, 0, Pv, W, H);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
-window.addEventListener('resize', onResize);
+let wasDrawer = isDrawer();
+window.addEventListener('resize', () => {
+  if (isDrawer() !== wasDrawer) { wasDrawer = isDrawer(); togglePanel(document.body.classList.contains('panel-closed')); return; }
+  onResize();
+});
 
 let lastT = performance.now();
 renderer.setAnimationLoop(() => {
