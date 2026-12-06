@@ -583,6 +583,13 @@ function updateArrowLegend() {
   if (state.layers.aArrow) rows.push(`<div><span class="sw sw-a"></span>A 평면 안 성분 · 기준 |A| = ${fmt(fieldStats.A)}</div>`);
   if (state.layers.bArrow) rows.push(`<div><span class="sw sw-b"></span>B 평면 안 성분 · 기준 |B| = ${fmt(fieldStats.B)}</div>`);
   if (rows.length) rows.push(`<div class="dim">화살표 길이 고정, 밝기 ∝ log(크기) · ${ARROW_DECADES}자릿수</div>`);
+  // 짝 레이어의 관계 (B = ∇×A 를 단면에서 읽는 법)
+  const c = state.layers.color;
+  if (state.layers.aArrow && c === 'Bn') {
+    rows.push('<div class="rel">B<sub>n</sub> = 평면 안 A의 회전 (∂<sub>u</sub>A<sub>v</sub> − ∂<sub>v</sub>A<sub>u</sub>): 흰 화살표가 도는 곳의 색이 B<sub>n</sub></div>');
+  } else if (state.layers.bArrow && c === 'An') {
+    rows.push('<div class="rel">초록 B 화살표는 A<sub>n</sub> 색의 등고선을 따라간다 (도선이 단면을 곧게 뚫을 때 정확히, 그 밖에는 근사)</div>');
+  }
   el.innerHTML = rows.join('');
 }
 
@@ -814,6 +821,14 @@ $('s-grid').addEventListener('change', (e) => { state.grid = parseInt(e.target.v
 for (const key of ['aArrow', 'bArrow']) {
   $(`l-${key}`).addEventListener('change', (e) => { state.layers[key] = e.target.checked; renderField(); });
 }
+document.querySelectorAll('[data-pair]').forEach((b) => b.addEventListener('click', () => {
+  const pair = b.dataset.pair;
+  state.layers.aArrow = pair === 'curl';
+  state.layers.bArrow = pair === 'contour';
+  state.layers.color = pair === 'curl' ? 'Bn' : 'An';
+  syncUI();
+  renderField();
+}));
 $('l-plane').addEventListener('change', (e) => { state.layers.plane = e.target.checked; applyPlaneVisibility(); });
 $('s-wire').addEventListener('input', (e) => {
   state.wireOpacity = parseFloat(e.target.value);
@@ -877,6 +892,25 @@ function syncUI() {
   syncSectionUI();
 }
 
+// ---------------------------------------------------------------- 아직 없는 기능 안내
+// 설계서 6.2의 단축키 중 아직 만들지 않은 것은 눌렀을 때 어느 단계 예정인지 알려 준다 (STATUS.md와 맞춘다).
+const PLANNED_KEYS = {
+  '5': '샌드박스 프리셋: M6 예정',
+  ' ': '보기/편집 전환: M3 예정 (게이지 붓과 함께)',
+  c: '쿨롱 게이지로 되돌리기: M3 예정',
+  s: '공간 모드: M5 예정',
+  l: '등고선 그리기: M4b 예정',
+  enter: '재생/정지 (시험 전하): M8 예정',
+};
+let toastTimer = 0;
+function toast(text) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
 // ---------------------------------------------------------------- 단축키 (6.2)
 window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type !== 'range' && e.target.type !== 'checkbox' && e.target.type !== 'radio') return;
@@ -888,6 +922,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'q') togglePanel();
   else if (k === 'k') setScaleLock(!scaleLock);
   else if (k === 'i') setCurrentAnim(!state.currentAnim);
+  else if (PLANNED_KEYS[k]) { toast(PLANNED_KEYS[k]); if (k === ' ') e.preventDefault(); }
   else if (k === 'z') setPlane('xy');
   else if (k === 'x') setPlane('yz');
   else if (k === 'y') setPlane('zx');

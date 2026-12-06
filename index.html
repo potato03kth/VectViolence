@@ -57,6 +57,10 @@
 
   <section>
     <h2>레이어</h2>
+    <div class="btn-row">
+      <button data-pair="curl" title="B_n = 평면 안 A의 회전">A 화살표 + B<sub>n</sub> 색</button>
+      <button data-pair="contour" title="B 화살표는 A_n 등고선을 따라감">A<sub>n</sub> 색 + B 화살표</button>
+    </div>
     <label class="chk"><input type="checkbox" id="l-aArrow"> <span class="sw sw-a"></span>A 화살표 (평면 안 성분)</label>
     <label class="chk"><input type="checkbox" id="l-bArrow"> <span class="sw sw-b"></span>B 화살표 (평면 안 성분)</label>
     <div class="dim small">수직 성분 색</div>
@@ -88,6 +92,23 @@
       <input type="range" id="s-grid" min="20" max="100" step="2"></label>
   </section>
 
+  <section class="planned">
+    <details>
+      <summary><h2>아직 없는 기능</h2></summary>
+      <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
+      <ul class="small">
+        <li>게이지 붓, ∇·A 색, 쿨롱 게이지로 되돌리기, 수치 회전 검증 <b>M3</b></li>
+        <li>경로 적분 (고리·열린 경로) <b>M4</b></li>
+        <li>호버 값 읽기, A<sub>n</sub> 등고선 <b>M4b</b></li>
+        <li>공간 모드, B 자기력선 <b>M5</b></li>
+        <li>샌드박스 (도선 추가) <b>M6</b></li>
+        <li>폰 화면(아래 서랍, 터치), 발표 보기 마무리 <b>M7</b></li>
+        <li>시험 전하, 재생/정지 <b>M8</b></li>
+        <li>파이 배포, QR <b>M9</b></li>
+      </ul>
+    </details>
+  </section>
+
   <section class="dim small keys">
     <h2>단축키</h2>
     <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
@@ -95,6 +116,8 @@
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
 </aside>
+
+<div id="toast" hidden></div>
 
 <div id="fallback" hidden>
   이 브라우저에서 WebGL 또는 모듈 워커를 쓸 수 없습니다. 최신 Chrome, Edge, Safari, Firefox로 열어 주세요.
