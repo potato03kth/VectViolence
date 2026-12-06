@@ -66,3 +66,47 @@ test('도선·솔레노이드 벽까지 거리', () => {
   const sols = new Float64Array([0, 0, 0, 0, 0, 1, 0.6, 1]);
   assert.ok(Math.abs(solenoidWallDistance(sols, 1, 0, 7) - 0.4) < 1e-12);
 });
+
+// 3.9 전류 끄기: 정지한 무거운 전하가 받는 충격량 Δp = q∫E dt = qA(쿨롱). 게이지 붓을 써도 A′가 아니라 A.
+import { rampF, rampStep } from '../charge.js';
+import { sceneAB0 } from '../physics.js';
+
+function rampRun(sc, x0, q, qm, tau, dir, n = 2000) {
+  const s = { x: [...x0], v: [0, 0, 0] };
+  const AB = (x, y, z, o) => sceneAB0(sc, x, y, z, o);
+  const dt = tau / n;
+  for (let i = 0; i < n; i++) {
+    const [f, fd] = rampF((i + 0.5) * dt, tau, dir);
+    rampStep(AB, s, dt, q * qm, f, fd);
+  }
+  return s;
+}
+function ringSegs() {
+  const pts = [];
+  for (let k = 0; k < 64; k++) { const t = 2 * Math.PI * k / 64; pts.push([Math.cos(t), Math.sin(t), 0]); }
+  return polylineToSegs(pts, 1, true);
+}
+
+test('3.9 전류 끄기: 정지한 전하의 Δp = qA(쿨롱), 게이지 붓과 무관', () => {
+  const hills = new Float64Array([0.5, 0.2, 0.1, 3, 0.4, -0.2, 0.6, 0, -2, 0.3]);
+  const x0 = [0.6, 0.3, 0.2];
+  for (const [sc, name] of [[makeScene({ segs: ringSegs() }), '쿨롱'], [makeScene({ segs: ringSegs(), hills }), '붓질 후']]) {
+    for (const q of [1, -1]) {
+      const qm = 1e-5; // 아주 무거움: 끄는 동안 거의 안 움직인다
+      const s = rampRun(sc, x0, q, qm, 1, -1);
+      const dp = s.v.map((v) => v / qm); // p = m v, m = 1/qm (|q| = 1)
+      const A = sceneAB0(sc, ...x0, new Float64Array(6));
+      for (let k = 0; k < 3; k++) assert.ok(Math.abs(dp[k] - q * A[k]) < 1e-4 * Math.hypot(A[0], A[1], A[2]), `${name} q=${q} k=${k}: ${dp[k]} vs ${q * A[k]}`);
+    }
+  }
+});
+
+test('3.9 전류 켜기는 반대 충격량 −qA', () => {
+  const sc = makeScene({ segs: ringSegs() });
+  const x0 = [0.3, -0.5, 0.4], qm = 1e-5;
+  const on = rampRun(sc, x0, 1, qm, 0.7, +1);
+  const A = sceneAB0(sc, ...x0, new Float64Array(6));
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(on.v[k] / qm + A[k]) < 1e-4 * Math.hypot(A[0], A[1], A[2]));
+  assert.deepEqual(rampF(0, 1, -1), [1, 0]);
+  assert.deepEqual(rampF(1, 1, -1)[0], 0);
+});
