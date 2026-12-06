@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>벡터 퍼텐셜 시각화</title>
+<link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="vendor/three.min.js">
+<link rel="modulepreload" href="app.js">
+</head>
+<body>
+<div id="scene"></div>
+
+<div id="info" class="hud">
+  <div id="info-preset">—</div>
+  <div id="info-stats" class="dim"></div>
+</div>
+
+<div id="legend" class="hud">
+  <div id="legend-color">
+    <div id="legend-title"></div>
+    <div class="legend-body">
+      <canvas id="legend-bar" width="18" height="180"></canvas>
+      <div id="legend-ticks"></div>
+    </div>
+    <div class="dim small">대칭 로그 척도 · + = 법선 방향</div>
+  </div>
+  <div id="legend-arrows" class="small"></div>
+</div>
+
+<button id="panel-toggle" title="패널 접기/펴기">◀</button>
+
+<aside id="panel">
+  <section>
+    <h2>프리셋</h2>
+    <div class="btn-row" id="preset-buttons"></div>
+    <label class="chk" id="opt-opposite-wrap"><input type="checkbox" id="opt-opposite"> 반대 방향 전류</label>
+    <label class="chk" id="opt-finite-wrap"><input type="checkbox" id="opt-finite"> 유한 길이 (고리 20개 쌓기)</label>
+  </section>
+
+  <section>
+    <h2>단면</h2>
+    <div class="btn-row">
+      <button data-plane="xy">xy</button>
+      <button data-plane="yz">yz</button>
+      <button data-plane="zx">zx</button>
+    </div>
+    <label class="slider">위치 <span id="v-offset"></span>
+      <input type="range" id="s-offset" min="-2.5" max="2.5" step="0.01"></label>
+    <label class="slider">기울기 θ <span id="v-theta"></span>
+      <input type="range" id="s-theta" min="0" max="180" step="1"></label>
+    <label class="slider">방위 φ <span id="v-phi"></span>
+      <input type="range" id="s-phi" min="-180" max="180" step="1"></label>
+    <div class="dim small">장면의 흰 손잡이를 끌어도 단면이 움직입니다.</div>
+  </section>
+
+  <section>
+    <h2>레이어</h2>
+    <label class="chk"><input type="checkbox" id="l-aArrow"> <span class="sw sw-a"></span>A 화살표 (평면 안 성분)</label>
+    <label class="chk"><input type="checkbox" id="l-bArrow"> <span class="sw sw-b"></span>B 화살표 (평면 안 성분)</label>
+    <div class="dim small">수직 성분 색</div>
+    <label class="chk"><input type="radio" name="l-color" value="none"> 없음</label>
+    <label class="chk"><input type="radio" name="l-color" value="An"> A 수직성분 A<sub>n</sub></label>
+    <label class="chk"><input type="radio" name="l-color" value="Bn"> B 수직성분 B<sub>n</sub></label>
+    <label class="chk"><input type="checkbox" id="l-plane"> 단면 테두리와 손잡이</label>
+  </section>
+
+  <section>
+    <h2>카메라</h2>
+    <div class="btn-row">
+      <button data-view="front">정면</button>
+      <button data-view="side">측면</button>
+      <button data-view="top">위</button>
+      <button data-view="home">처음 시점</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>품질</h2>
+    <label class="slider">단면 격자 <span id="v-grid"></span>
+      <input type="range" id="s-grid" min="20" max="100" step="2"></label>
+  </section>
+
+  <section class="dim small keys">
+    <h2>단축키</h2>
+    <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
+    <div><kbd>Q</kbd> 패널 접기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
+    <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
+  </section>
+</aside>
+
+<div id="fallback" hidden>
+  이 브라우저에서 WebGL 또는 모듈 워커를 쓸 수 없습니다. 최신 Chrome, Edge, Safari, Firefox로 열어 주세요.
+  파일을 직접 열었다면(file://) 폴더에서 <code>python3 -m http.server</code>를 실행한 뒤
+  <code>http://localhost:8000</code>으로 여세요.
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,862 @@
+// app.js — 3D 장면과 단면 모드 (설계서 2, 4, 6.2, 7절, M2).
+// 계산은 worker.js(웹 워커 여러 개)가 하고, 여기서는 그리기와 조작만 한다.
+// 카메라 회전은 재계산을 부르지 않는다. 재계산은 도선·단면·격자가 바뀔 때만.
+import * as THREE from './vendor/three.min.js';
+import { OrbitControls } from './vendor/three.min.js';
+import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX } from './presets.js';
+
+// ---------------------------------------------------------------- 상수
+const HALF = 2.5;            // 단면 사각형 반너비 (장면 단위)
+const VIEW_BOX = 4.5;        // 도선을 그리는 상자 반너비 (먼 곳 되돌이 도선은 그리지 않음)
+const WIRE_RADIUS = 0.022;
+const EPS = 1e-3;            // 도선 반지름 ε (3.1, 3.2)
+const ARROW_DECADES = 2.5;   // 화살표 불투명도: 기준값 아래 몇 자릿수까지 보이게 할지
+const COLOR_DECADES = 3;     // 색: 대칭 로그 선형 구간 = vmax·10^-3
+const DOT_SPACING = 0.16;
+const DOT_SPEED = 0.6;       // 전류 1일 때 점의 속도 (장면 단위/초)
+const A_COLOR = new THREE.Color('#f2f2f2');
+const B_COLOR = new THREE.Color('#5dff7a');
+const HOME = { pos: new THREE.Vector3(4.2, -5.6, 3.4), target: new THREE.Vector3(0, 0, 0) };
+
+const isSmall = Math.min(window.innerWidth, window.innerHeight) < 600;
+// 세로 화면(폰)에서는 처음 시점을 뒤로 물려 장면이 잘리지 않게
+if (window.innerWidth < window.innerHeight) HOME.pos.multiplyScalar(Math.min(1.8, 0.4 + window.innerHeight / window.innerWidth * 0.7));
+
+// ---------------------------------------------------------------- 상태
+const state = {
+  presetIndex: 0,
+  options: { opposite: false, finite: false },
+  section: { ...SECTION_XY },
+  layers: { aArrow: false, bArrow: true, color: 'An', plane: true },
+  grid: isSmall ? 40 : 60,
+};
+
+// ---------------------------------------------------------------- 지원 확인
+function fail() { document.getElementById('fallback').hidden = false; }
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+} catch (e) { fail(); throw e; }
+
+// ---------------------------------------------------------------- 장면, 카메라
+const container = document.getElementById('scene');
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x000000, 1);
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 200);
+camera.up.set(0, 0, 1); // z축이 위 (솔레노이드·코일 축)
+camera.position.copy(HOME.pos);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+controls.minDistance = 1.5;
+controls.maxDistance = 30;
+controls.target.copy(HOME.target);
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+controls.update();
+
+// 좌표축 (짧게, 흐리게): x 빨강, y 초록, z 파랑
+{
+  const axes = new THREE.AxesHelper(0.6);
+  axes.material.transparent = true;
+  axes.material.opacity = 0.6;
+  scene.add(axes);
+}
+
+// ---------------------------------------------------------------- 도선 그리기
+const wireGroup = new THREE.Group();
+scene.add(wireGroup);
+const wireMat = new THREE.MeshBasicMaterial({ color: 0xc98a52 });
+const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
+cylGeo.rotateX(Math.PI / 2); // 축을 z로
+const dotGeo = new THREE.SphereGeometry(1, 10, 8);
+const dotMat = new THREE.MeshBasicMaterial({ color: 0xfff1b0 });
+let wireMesh = null, dotMesh = null;
+let dotPaths = []; // { pts: Float32Array(3n), cum: Float32Array(n), length, closed, I, count }
+let dotPhase = 0;
+
+// 선분을 상자 [-B, B]^3 안으로 자른다 (Liang–Barsky). 없으면 null.
+function clipSegment(a, b, B) {
+  let t0 = 0, t1 = 1;
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  for (let k = 0; k < 3; k++) {
+    for (const [p, q] of [[-d[k], a[k] + B], [d[k], B - a[k]]]) {
+      if (p === 0) { if (q < 0) return null; continue; }
+      const r = q / p;
+      if (p < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+      else { if (r < t0) return null; if (r < t1) t1 = r; }
+    }
+  }
+  return {
+    a: [a[0] + t0 * d[0], a[1] + t0 * d[1], a[2] + t0 * d[2]],
+    b: [a[0] + t1 * d[0], a[1] + t1 * d[1], a[2] + t1 * d[2]],
+    clippedStart: t0 > 0, clippedEnd: t1 < 1,
+  };
+}
+
+function buildWires(wires) {
+  if (wireMesh) { wireGroup.remove(wireMesh); wireMesh.dispose(); }
+  if (dotMesh) { wireGroup.remove(dotMesh); dotMesh.dispose(); }
+  // 그리기 전용 도선(무한장 솔레노이드의 고리)은 반투명하게: 안쪽 단면이 가려지지 않게
+  const ghost = wires.length > 0 && wires.every((w) => w.displayOnly);
+  for (const [m, op] of [[wireMat, 0.28], [dotMat, 0.45]]) {
+    m.transparent = ghost; m.opacity = ghost ? op : 1; m.depthWrite = !ghost; m.needsUpdate = true;
+  }
+
+  // 화면 상자 안의 조각을 이어 붙여 경로를 만든다.
+  const pieces = [];
+  dotPaths = [];
+  for (const w of wires) {
+    const P = w.points, m = P.length, last = w.closed ? m : m - 1;
+    let path = null, allInside = true;
+    const paths = [];
+    for (let i = 0; i < last; i++) {
+      const c = clipSegment(P[i], P[(i + 1) % m], VIEW_BOX);
+      if (!c) { allInside = false; path = null; continue; }
+      if (c.clippedStart || c.clippedEnd) allInside = false;
+      pieces.push(c);
+      if (!path || c.clippedStart) { path = [c.a]; paths.push(path); }
+      path.push(c.b);
+      if (c.clippedEnd) path = null;
+    }
+    // 열린 상태로 잘린 고리: 마지막 경로가 첫 경로로 이어지면 합친다
+    if (!allInside && paths.length > 1) {
+      const f = paths[0], l = paths[paths.length - 1];
+      const e = l[l.length - 1], s = f[0];
+      if (Math.hypot(e[0] - s[0], e[1] - s[1], e[2] - s[2]) < 1e-9) {
+        paths[0] = l.concat(f.slice(1));
+        paths.pop();
+      }
+    }
+    for (const p of paths) {
+      const closed = allInside && w.closed;
+      if (closed) p.pop(); // 마지막 점 = 첫 점
+      addDotPath(p, closed, w.I);
+    }
+  }
+
+  // 조각마다 원기둥 하나 (인스턴싱)
+  wireMesh = new THREE.InstancedMesh(cylGeo, wireMat, Math.max(1, pieces.length));
+  wireMesh.count = pieces.length;
+  const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1);
+  const va = new THREE.Vector3(), vb = new THREE.Vector3(), dir = new THREE.Vector3(), mid = new THREE.Vector3();
+  pieces.forEach((c, i) => {
+    va.fromArray(c.a); vb.fromArray(c.b);
+    dir.subVectors(vb, va);
+    const len = dir.length();
+    dir.normalize();
+    q.setFromUnitVectors(z, dir);
+    mid.addVectors(va, vb).multiplyScalar(0.5);
+    // 이음매가 벌어지지 않게 살짝 길게
+    s.set(WIRE_RADIUS, WIRE_RADIUS, len + WIRE_RADIUS * 0.8);
+    mtx.compose(mid, q, s);
+    wireMesh.setMatrixAt(i, mtx);
+  });
+  wireMesh.instanceMatrix.needsUpdate = true;
+  wireGroup.add(wireMesh);
+
+  let nDots = 0;
+  for (const p of dotPaths) nDots += p.count;
+  dotMesh = new THREE.InstancedMesh(dotGeo, dotMat, Math.max(1, nDots));
+  dotMesh.count = nDots;
+  dotMesh.frustumCulled = false;
+  wireGroup.add(dotMesh);
+  updateDots(0);
+}
+
+function addDotPath(points, closed, I) {
+  const n = points.length;
+  if (n < 2 || I === 0) return;
+  const pts = new Float32Array(points.flat());
+  const segs = closed ? n : n - 1;
+  const cum = new Float32Array(segs + 1);
+  for (let i = 0; i < segs; i++) {
+    const a = i * 3, b = ((i + 1) % n) * 3;
+    cum[i + 1] = cum[i] + Math.hypot(pts[b] - pts[a], pts[b + 1] - pts[a + 1], pts[b + 2] - pts[a + 2]);
+  }
+  const length = cum[segs];
+  if (length < 1e-6) return;
+  const count = closed ? Math.max(1, Math.round(length / DOT_SPACING)) : Math.ceil(length / DOT_SPACING);
+  dotPaths.push({ pts, cum, n, segs, length, closed, I, count, spacing: closed ? length / count : DOT_SPACING });
+}
+
+const _m = new THREE.Matrix4();
+function updateDots(dt) {
+  if (!dotMesh) return;
+  dotPhase += dt * DOT_SPEED;
+  let k = 0;
+  for (const p of dotPaths) {
+    const period = p.closed ? p.length : p.count * p.spacing;
+    const shift = dotPhase * Math.sign(p.I) * Math.min(2, Math.abs(p.I));
+    for (let j = 0; j < p.count; j++) {
+      let sArc = (j * p.spacing + shift) % period;
+      if (sArc < 0) sArc += period;
+      const r = sArc > p.length ? 0 : 0.032; // 열린 경로의 끝을 넘은 점은 숨김
+      // 이분 탐색으로 조각 찾기
+      let lo = 0, hi = p.segs - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (p.cum[mid] <= sArc) lo = mid; else hi = mid - 1; }
+      const a = lo * 3, b = ((lo + 1) % p.n) * 3;
+      const segLen = p.cum[lo + 1] - p.cum[lo];
+      const t = segLen > 0 ? Math.min(1, (sArc - p.cum[lo]) / segLen) : 0;
+      _m.makeScale(r, r, r);
+      _m.setPosition(
+        p.pts[a] + t * (p.pts[b] - p.pts[a]),
+        p.pts[a + 1] + t * (p.pts[b + 1] - p.pts[a + 1]),
+        p.pts[a + 2] + t * (p.pts[b + 2] - p.pts[a + 2]),
+      );
+      dotMesh.setMatrixAt(k++, _m);
+    }
+  }
+  dotMesh.instanceMatrix.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------- 단면 평면
+// 법선 n = (sinθcosφ, sinθsinφ, cosθ), 평면 안 기저 u = e_θ, v = e_φ (u × v = n)
+function sectionBasis(sec) {
+  const th = THREE.MathUtils.degToRad(sec.theta), ph = THREE.MathUtils.degToRad(sec.phi);
+  const st = Math.sin(th), ct = Math.cos(th), sp = Math.sin(ph), cp = Math.cos(ph);
+  const n = [st * cp, st * sp, ct];
+  const u = [ct * cp, ct * sp, -st];
+  const v = [-sp, cp, 0];
+  const origin = [n[0] * sec.offset, n[1] * sec.offset, n[2] * sec.offset];
+  return { n, u, v, origin };
+}
+
+const sectionGroup = new THREE.Group(); // 평면 좌표계: x = u, y = v, z = n
+scene.add(sectionGroup);
+
+// 색 평면
+const MAX_GRID = 100;
+let colorTex = null;
+const colorMat = new THREE.MeshBasicMaterial({
+  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false,
+});
+const colorMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), colorMat);
+colorMesh.renderOrder = 1;
+sectionGroup.add(colorMesh);
+
+// 색이 꺼졌을 때 보이는 옅은 판
+const ghostMat = new THREE.MeshBasicMaterial({
+  color: 0x8899bb, transparent: true, opacity: 0.06, side: THREE.DoubleSide, depthWrite: false,
+});
+const ghostMesh = new THREE.Mesh(new THREE.PlaneGeometry(2 * HALF, 2 * HALF), ghostMat);
+ghostMesh.renderOrder = 1;
+sectionGroup.add(ghostMesh);
+
+// 테두리
+const frame = new THREE.LineLoop(
+  new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-HALF, -HALF, 0), new THREE.Vector3(HALF, -HALF, 0),
+    new THREE.Vector3(HALF, HALF, 0), new THREE.Vector3(-HALF, HALF, 0),
+  ]),
+  new THREE.LineBasicMaterial({ color: 0x9aa6bd, transparent: true, opacity: 0.55 }),
+);
+sectionGroup.add(frame);
+
+// 법선 손잡이: 모서리에서 법선 방향으로 선 + 구. 끌면 단면이 법선 방향으로 움직인다.
+const handle = new THREE.Group();
+{
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.5, 8).rotateX(Math.PI / 2).translate(0, 0, 0.25),
+    new THREE.MeshBasicMaterial({ color: 0xdddddd }));
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16, 12).rotateX(Math.PI / 2).translate(0, 0, 0.56),
+    new THREE.MeshBasicMaterial({ color: 0xdddddd }));
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const hit = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
+  hit.name = 'handle-hit';
+  handle.add(stem, cone, knob, hit);
+  handle.position.set(-HALF, -HALF, 0);
+}
+sectionGroup.add(handle);
+
+// 화살표 (인스턴싱, 길이 고정, 인스턴스마다 불투명도)
+function arrowGeometry() {
+  // 평면 안(xy)에 놓인 납작한 화살표, x 방향, 길이 1, 중심이 원점
+  const w = 0.07, hw = 0.24, hl = 0.38;
+  const x0 = -0.5, x1 = 0.5 - hl, x2 = 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(x0, -w); shape.lineTo(x1, -w); shape.lineTo(x1, -hw); shape.lineTo(x2, 0);
+  shape.lineTo(x1, hw); shape.lineTo(x1, w); shape.lineTo(x0, w); shape.closePath();
+  return new THREE.ShapeGeometry(shape);
+}
+const arrowGeo = arrowGeometry();
+function arrowMaterial(color) {
+  return new THREE.ShaderMaterial({
+    uniforms: { color: { value: color.clone() } },
+    vertexShader: /* glsl */`
+      attribute float aAlpha;
+      varying float vAlpha;
+      void main() {
+        vAlpha = aAlpha;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 color;
+      varying float vAlpha;
+      void main() {
+        if (vAlpha < 0.02) discard;
+        gl_FragColor = vec4(color, vAlpha);
+      }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  });
+}
+function makeArrowMesh(color, lift) {
+  const geo = arrowGeo.clone();
+  const alpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_GRID * MAX_GRID), 1);
+  alpha.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('aAlpha', alpha);
+  const mesh = new THREE.InstancedMesh(geo, arrowMaterial(color), MAX_GRID * MAX_GRID);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  mesh.position.z = lift; // 색 평면 위로 살짝 띄움
+  sectionGroup.add(mesh);
+  return mesh;
+}
+const aArrows = makeArrowMesh(A_COLOR, 0.004);
+const bArrows = makeArrowMesh(B_COLOR, 0.006);
+
+function placeSectionGroup(sec) {
+  const { n, u, v, origin } = sectionBasis(sec);
+  const m = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(...u), new THREE.Vector3(...v), new THREE.Vector3(...n));
+  m.setPosition(...origin);
+  sectionGroup.matrixAutoUpdate = false;
+  sectionGroup.matrix.copy(m);
+  sectionGroup.matrixWorldNeedsUpdate = true;
+}
+
+// ---------------------------------------------------------------- 색 지도 (검정 배경용 대칭 로그)
+// 양수: 검정 → 진한 빨강 → 빨강 → 주황 → 연노랑, 음수: 검정 → 남색 → 파랑 → 하늘 → 연하늘
+const POS_STOPS = [[0, 0, 0, 0], [0.25, 110, 10, 20], [0.55, 220, 40, 30], [0.8, 255, 150, 40], [1, 255, 240, 180]];
+const NEG_STOPS = [[0, 0, 0, 0], [0.25, 15, 30, 120], [0.55, 40, 90, 235], [0.8, 60, 190, 255], [1, 190, 240, 255]];
+function rampColor(stops, t, out, o) {
+  let i = 1;
+  while (i < stops.length - 1 && stops[i][0] < t) i++;
+  const a = stops[i - 1], b = stops[i];
+  const f = Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
+  out[o] = a[1] + f * (b[1] - a[1]);
+  out[o + 1] = a[2] + f * (b[2] - a[2]);
+  out[o + 2] = a[3] + f * (b[3] - a[3]);
+}
+function symlog(v, vmax) {
+  const v0 = vmax * Math.pow(10, -COLOR_DECADES);
+  const s = Math.log10(1 + Math.abs(v) / v0) / Math.log10(1 + vmax / v0);
+  return Math.sign(v) * Math.min(1, s);
+}
+function colorFor(s, out, o) {
+  if (s >= 0) rampColor(POS_STOPS, s, out, o); else rampColor(NEG_STOPS, -s, out, o);
+}
+
+function percentile(arr, p) {
+  const a = Float32Array.from(arr).sort();
+  if (!a.length) return 0;
+  return a[Math.min(a.length - 1, Math.floor(p * (a.length - 1)))];
+}
+
+// ---------------------------------------------------------------- 단면 데이터 → 그림
+let field = null; // { N, data: Float32Array(N*N*6), sec }
+const fieldStats = { A: 0, B: 0 };
+let colorShift = 0;
+
+function computeStats() {
+  const { N, data } = field;
+  const magA = new Float32Array(N * N), magB = new Float32Array(N * N);
+  for (let k = 0; k < N * N; k++) {
+    const o = k * 6;
+    magA[k] = Math.hypot(data[o], data[o + 1], data[o + 2]);
+    magB[k] = Math.hypot(data[o + 3], data[o + 4], data[o + 5]);
+  }
+  // 98번째 백분위수: 도선 바로 옆의 발산값에 척도가 끌려가지 않게
+  fieldStats.A = percentile(magA, 0.98) || 1;
+  fieldStats.B = percentile(magB, 0.98) || 1;
+}
+
+function renderField() {
+  if (!field) return;
+  const { N, data, sec } = field;
+  const { n, u, v } = sectionBasis(sec);
+  placeSectionGroup(sec);
+
+  // --- 수직 성분 색
+  const which = state.layers.color;
+  colorMesh.visible = which !== 'none';
+  ghostMesh.visible = which === 'none';
+  let vmax = 1;
+  if (which !== 'none') {
+    const off = which === 'An' ? 0 : 3;
+    const vals = new Float32Array(N * N);
+    for (let k = 0; k < N * N; k++) {
+      const o = k * 6 + off;
+      vals[k] = data[o] * n[0] + data[o + 1] * n[1] + data[o + 2] * n[2];
+    }
+    // A_n에 큰 상수가 얹혀 있으면(긴 직선 도선: 로그 발산하는 기준값) 색이 한 가지로 뭉개진다.
+    // 상수를 더하고 빼는 것은 게이지 자유도라 물리와 무관하므로(설계서 3.5, 13절) 중앙값을 빼고 범례에 밝힌다.
+    colorShift = 0;
+    if (which === 'An') {
+      const med = percentile(vals, 0.5);
+      const spread = percentile(vals.map((x) => Math.abs(x - med)), 0.9);
+      if (Math.abs(med) > 2 * spread) {
+        colorShift = med;
+        for (let k = 0; k < vals.length; k++) vals[k] -= med;
+      }
+    }
+    const absVals = vals.map(Math.abs);
+    const ref = which === 'An' ? fieldStats.A : fieldStats.B;
+    vmax = Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
+    const rgba = new Uint8Array(N * N * 4);
+    const rgb = [0, 0, 0];
+    for (let k = 0; k < N * N; k++) {
+      colorFor(symlog(vals[k], vmax), rgb, 0);
+      rgba[k * 4] = rgb[0]; rgba[k * 4 + 1] = rgb[1]; rgba[k * 4 + 2] = rgb[2]; rgba[k * 4 + 3] = 255;
+    }
+    if (!colorTex || colorTex.image.width !== N) {
+      if (colorTex) colorTex.dispose();
+      colorTex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
+      colorTex.colorSpace = THREE.SRGBColorSpace;
+      colorTex.magFilter = THREE.LinearFilter;
+      colorTex.minFilter = THREE.LinearFilter;
+      colorMat.map = colorTex;
+      colorMat.needsUpdate = true;
+    } else {
+      colorTex.image.data.set(rgba);
+    }
+    colorTex.needsUpdate = true;
+    // 텍셀 중심이 격자점에 오도록 평면을 반 칸 넓힌다
+    const ext = N > 1 ? (2 * HALF * N) / (N - 1) : 2 * HALF;
+    colorMesh.scale.set(ext, ext, 1);
+  }
+  updateLegend(which, vmax);
+
+  // --- 평면 안 성분 화살표
+  const spacing = N > 1 ? (2 * HALF) / (N - 1) : 1;
+  fillArrows(aArrows, state.layers.aArrow, 0, fieldStats.A, spacing);
+  fillArrows(bArrows, state.layers.bArrow, 3, fieldStats.B, spacing);
+  updateArrowLegend();
+
+  function fillArrows(mesh, on, off, ref, spacing) {
+    mesh.visible = on;
+    if (!on) return;
+    const len = spacing * 0.78;
+    const mat = mesh.instanceMatrix.array;
+    const alpha = mesh.geometry.getAttribute('aAlpha');
+    let c = 0;
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const o = (j * N + i) * 6 + off;
+        const F = [data[o], data[o + 1], data[o + 2]];
+        const fu = F[0] * u[0] + F[1] * u[1] + F[2] * u[2];
+        const fv = F[0] * v[0] + F[1] * v[1] + F[2] * v[2];
+        const m = Math.hypot(fu, fv);
+        // 밝기 ∝ log|F_평면안|, 기준은 3D 크기의 98% 값 (평면 안 성분이 작으면 정직하게 흐리게)
+        const a = m > 0 ? 1 + Math.log10(m / ref) / ARROW_DECADES : 0;
+        if (a <= 0.02) continue;
+        const du = fu / m, dv = fv / m;
+        const x = -HALF + i * spacing, y = -HALF + j * spacing;
+        const p = c * 16;
+        // 평면 좌표계에서: 열 0 = 방향·길이, 열 1 = 옆 방향·길이, 열 2 = z, 열 3 = 위치
+        mat[p] = du * len; mat[p + 1] = dv * len; mat[p + 2] = 0; mat[p + 3] = 0;
+        mat[p + 4] = -dv * len; mat[p + 5] = du * len; mat[p + 6] = 0; mat[p + 7] = 0;
+        mat[p + 8] = 0; mat[p + 9] = 0; mat[p + 10] = 1; mat[p + 11] = 0;
+        mat[p + 12] = x; mat[p + 13] = y; mat[p + 14] = 0; mat[p + 15] = 1;
+        alpha.array[c] = Math.min(1, a);
+        c++;
+      }
+    }
+    mesh.count = c;
+    mesh.instanceMatrix.needsUpdate = true;
+    alpha.needsUpdate = true;
+  }
+}
+
+// ---------------------------------------------------------------- 범례
+const legendBar = document.getElementById('legend-bar');
+{
+  const ctx = legendBar.getContext('2d');
+  const H = legendBar.height, W = legendBar.width;
+  const img = ctx.createImageData(W, H);
+  const rgb = [0, 0, 0];
+  for (let y = 0; y < H; y++) {
+    const s = 1 - (2 * y) / (H - 1); // 위 = +1
+    colorFor(s, rgb, 0);
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]; img.data[o + 2] = rgb[2]; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function fmt(x) {
+  if (x === 0) return '0';
+  const a = Math.abs(x);
+  if (a >= 0.01 && a < 1000) return x.toPrecision(2).replace(/\.?0+$/, '');
+  return x.toExponential(1).replace('e', '×10^').replace('+', '');
+}
+function updateLegend(which, vmax) {
+  const box = document.getElementById('legend-color');
+  box.style.display = which === 'none' ? 'none' : '';
+  if (which === 'none') return;
+  document.getElementById('legend-title').innerHTML =
+    which === 'An'
+      ? (colorShift ? `A<sub>n</sub> − ${fmt(colorShift)} (상수 빼기 = 게이지)` : 'A<sub>n</sub> (A의 단면 수직성분)')
+      : 'B<sub>n</sub> (B의 단면 수직성분)';
+  const ticks = document.getElementById('legend-ticks');
+  ticks.innerHTML = '';
+  for (const v of [vmax, vmax / 10, vmax / 100, 0, -vmax / 100, -vmax / 10, -vmax]) {
+    const s = symlog(v, vmax);
+    const d = document.createElement('div');
+    d.style.top = `${(1 - s) * 50}%`;
+    d.textContent = (v > 0 ? '+' : '') + fmt(v);
+    ticks.appendChild(d);
+  }
+}
+function updateArrowLegend() {
+  const el = document.getElementById('legend-arrows');
+  const rows = [];
+  if (state.layers.aArrow) rows.push(`<div><span class="sw sw-a"></span>A 평면 안 성분 · 기준 |A| = ${fmt(fieldStats.A)}</div>`);
+  if (state.layers.bArrow) rows.push(`<div><span class="sw sw-b"></span>B 평면 안 성분 · 기준 |B| = ${fmt(fieldStats.B)}</div>`);
+  if (rows.length) rows.push(`<div class="dim">화살표 길이 고정, 밝기 ∝ log(크기) · ${ARROW_DECADES}자릿수</div>`);
+  el.innerHTML = rows.join('');
+}
+
+// ---------------------------------------------------------------- 워커 묶음
+// 격자의 행을 워커들이 나눠 계산한다. 계산 중에 새 요청이 오면 가장 최신 것만 남긴다.
+class FieldPool {
+  constructor(count) {
+    this.workers = [];
+    for (let i = 0; i < count; i++) {
+      const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => this.onPart(e.data);
+      w.onerror = (e) => console.error('worker error', e);
+      this.workers.push(w);
+    }
+    this.busy = null; // { id, N, buf, remaining, t0, sec }
+    this.pending = null;
+    this.nextId = 1;
+    this.onResult = null;
+  }
+  setWires(segs, sols) {
+    for (const w of this.workers) w.postMessage({ type: 'wires', segs, sols });
+  }
+  request(sec, N) {
+    this.pending = { sec: { ...sec }, N };
+    if (!this.busy) this.dispatch();
+  }
+  dispatch() {
+    const job = this.pending;
+    this.pending = null;
+    if (!job) return;
+    const { sec, N } = job;
+    const { origin, u, v } = sectionBasis(sec);
+    const id = this.nextId++;
+    const W = this.workers.length;
+    this.busy = { id, N, sec, buf: new Float32Array(N * N * 6), remaining: 0, t0: performance.now() };
+    for (let k = 0; k < W; k++) {
+      const row0 = Math.floor((k * N) / W), row1 = Math.floor(((k + 1) * N) / W);
+      if (row1 <= row0) continue;
+      this.busy.remaining++;
+      this.workers[k].postMessage({ type: 'section', id, origin, u, v, half: HALF, N, row0, row1, eps: EPS });
+    }
+  }
+  onPart(msg) {
+    const job = this.busy;
+    if (!job || msg.id !== job.id) return;
+    job.buf.set(msg.buf, msg.row0 * job.N * 6);
+    if (--job.remaining > 0) return;
+    this.busy = null;
+    const ms = performance.now() - job.t0;
+    if (this.onResult) this.onResult({ N: job.N, data: job.buf, sec: job.sec, ms });
+    this.dispatch();
+  }
+}
+
+const nWorkers = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+const pool = new FieldPool(nWorkers);
+let lastMs = 0, segCount = 0, solCount = 0;
+let interactiveTimer = 0;
+pool.onResult = (res) => {
+  const fullSize = res.N === state.grid;
+  field = res;
+  if (fullSize) lastMs = res.ms;
+  computeStats();
+  renderField();
+  updateInfo(res);
+};
+
+// 슬라이더를 끄는 동안 계산이 느리면 격자를 반으로 줄여 따라가고, 손을 떼면 원래 격자로.
+function requestSection(interactive = false) {
+  const coarse = interactive && lastMs > 45;
+  const N = coarse ? Math.max(16, Math.round(state.grid / 2)) : state.grid;
+  pool.request(state.section, N);
+  clearTimeout(interactiveTimer);
+  if (coarse) interactiveTimer = setTimeout(() => pool.request(state.section, state.grid), 180);
+}
+
+// ---------------------------------------------------------------- 프리셋
+function loadPreset(index, { keepView = true } = {}) {
+  state.presetIndex = index;
+  const p = PRESETS[index];
+  const wires = p.build(state.options);
+  const segs = wiresToSegments(wires);
+  const sols = presetSolenoids(p, state.options);
+  segCount = segs.length / 7; solCount = sols.length / 8;
+  pool.setWires(segs, sols);
+  buildWires(wires);
+  state.section = { ...p.section };
+  state.layers = { ...state.layers, ...p.layers };
+  syncUI();
+  requestSection();
+  if (!keepView) flyTo(HOME.pos, HOME.target);
+}
+
+function updateInfo(res) {
+  const p = PRESETS[state.presetIndex];
+  let name = p.name;
+  if (p.key === 'parallel') name += state.options.opposite ? ' (반대 방향)' : ' (같은 방향)';
+  if (p.key === 'solenoid') name += state.options.finite ? ' (유한, 고리 20개)' : ' (무한장)';
+  document.getElementById('info-preset').textContent = name;
+  document.getElementById('info-stats').textContent =
+    `${solCount ? `무한장 솔레노이드 ${solCount} (해석해) · ` : ''}조각 ${segCount} · 격자 ${res.N}×${res.N} · 계산 ${res.ms.toFixed(0)} ms (워커 ${nWorkers})`;
+}
+
+// ---------------------------------------------------------------- 카메라 이동
+let fly = null;
+function flyTo(pos, target) {
+  fly = {
+    t: 0, dur: 0.6,
+    p0: camera.position.clone(), p1: pos.clone(),
+    t0: controls.target.clone(), t1: target.clone(),
+  };
+}
+function cameraPreset(name) {
+  const d = camera.position.distanceTo(controls.target);
+  const D = Math.max(6, Math.min(12, d));
+  const t = new THREE.Vector3(0, 0, 0);
+  if (name === 'front') flyTo(new THREE.Vector3(0, -D, 0), t);
+  else if (name === 'side') flyTo(new THREE.Vector3(D, 0, 0), t);
+  else if (name === 'top') flyTo(new THREE.Vector3(0, -0.001 * D, D), t); // 정확히 위면 회전축이 꼬인다
+  else flyTo(HOME.pos, HOME.target);
+}
+
+// ---------------------------------------------------------------- 단면 손잡이 끌기
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let dragging = null;
+function setPointer(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+}
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!state.layers.plane || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  setPointer(e);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(handle.getObjectByName('handle-hit'), false);
+  if (!hit.length) return;
+  const { n } = sectionBasis(state.section);
+  const nv = new THREE.Vector3(...n);
+  // 손잡이 위치 = 단면 원점 + 평면 안 모서리. 이 점을 지나는 법선 방향 직선을 따라 움직인다.
+  const anchor = handle.getWorldPosition(new THREE.Vector3()).addScaledVector(nv, -state.section.offset);
+  dragging = { nv, anchor, startOffset: state.section.offset, startT: rayLineParam(nv, anchor) };
+  controls.enabled = false;
+  renderer.domElement.setPointerCapture(e.pointerId);
+  e.stopPropagation();
+}, true);
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  setPointer(e);
+  raycaster.setFromCamera(pointer, camera);
+  const t = rayLineParam(dragging.nv, dragging.anchor);
+  const off = THREE.MathUtils.clamp(dragging.startOffset + (t - dragging.startT), -2.5, 2.5);
+  state.section.offset = Math.round(off * 100) / 100;
+  syncSectionUI();
+  previewSection();
+  requestSection(true);
+});
+function endDrag(e) {
+  if (!dragging) return;
+  dragging = null;
+  controls.enabled = true;
+  requestSection(false);
+}
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
+// 마우스 광선과 직선 (anchor + t·dir)의 가장 가까운 점의 t
+function rayLineParam(dir, anchor) {
+  const r = raycaster.ray;
+  const w0 = new THREE.Vector3().subVectors(anchor, r.origin);
+  const b = dir.dot(r.direction), d = dir.dot(w0), e = r.direction.dot(w0);
+  const den = 1 - b * b;
+  if (den < 1e-6) return 0;
+  return (b * e - d) / den;
+}
+// 계산 결과가 오기 전에 평면 테두리만 먼저 옮긴다 (손에 붙어 움직이게)
+function previewSection() { placeSectionGroup(state.section); }
+
+// ---------------------------------------------------------------- 패널 UI
+const $ = (id) => document.getElementById(id);
+const presetBox = $('preset-buttons');
+PRESETS.forEach((p, i) => {
+  const b = document.createElement('button');
+  b.textContent = `${i + 1} ${p.name}`;
+  b.addEventListener('click', () => loadPreset(i));
+  presetBox.appendChild(b);
+});
+$('opt-finite').addEventListener('change', (e) => {
+  state.options.finite = e.target.checked;
+  if (PRESETS[state.presetIndex].key === 'solenoid') reloadWiresOnly();
+});
+$('opt-opposite').addEventListener('change', (e) => {
+  state.options.opposite = e.target.checked;
+  if (PRESETS[state.presetIndex].key === 'parallel') reloadWiresOnly();
+});
+function reloadWiresOnly() {
+  const p = PRESETS[state.presetIndex];
+  const wires = p.build(state.options);
+  const segs = wiresToSegments(wires);
+  const sols = presetSolenoids(p, state.options);
+  segCount = segs.length / 7; solCount = sols.length / 8;
+  pool.setWires(segs, sols);
+  buildWires(wires);
+  requestSection();
+}
+
+const PLANES = { xy: SECTION_XY, yz: SECTION_YZ, zx: SECTION_ZX };
+function setPlane(key) {
+  state.section = { ...PLANES[key], offset: state.section.offset };
+  syncSectionUI();
+  requestSection();
+}
+document.querySelectorAll('[data-plane]').forEach((b) => b.addEventListener('click', () => setPlane(b.dataset.plane)));
+
+for (const key of ['offset', 'theta', 'phi']) {
+  const s = $(`s-${key}`);
+  s.addEventListener('input', () => {
+    state.section[key] = parseFloat(s.value);
+    syncSectionUI();
+    previewSection();
+    requestSection(true);
+  });
+  s.addEventListener('change', () => requestSection(false));
+}
+$('s-grid').addEventListener('input', (e) => { $('v-grid').textContent = e.target.value; });
+$('s-grid').addEventListener('change', (e) => { state.grid = parseInt(e.target.value, 10); requestSection(); });
+
+for (const key of ['aArrow', 'bArrow']) {
+  $(`l-${key}`).addEventListener('change', (e) => { state.layers[key] = e.target.checked; renderField(); });
+}
+$('l-plane').addEventListener('change', (e) => { state.layers.plane = e.target.checked; applyPlaneVisibility(); });
+document.querySelectorAll('input[name=l-color]').forEach((r) =>
+  r.addEventListener('change', () => { state.layers.color = r.value; renderField(); }));
+function applyPlaneVisibility() {
+  frame.visible = state.layers.plane;
+  handle.visible = state.layers.plane;
+}
+
+document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => cameraPreset(b.dataset.view)));
+
+function togglePanel(force) {
+  const closed = force ?? !document.body.classList.contains('panel-closed');
+  document.body.classList.toggle('panel-closed', closed);
+  $('panel-toggle').textContent = closed ? '☰' : '▶';
+  onResize();
+}
+$('panel-toggle').addEventListener('click', () => togglePanel());
+
+function syncSectionUI() {
+  const s = state.section;
+  $('s-offset').value = s.offset; $('v-offset').textContent = s.offset.toFixed(2);
+  $('s-theta').value = s.theta; $('v-theta').textContent = `${Math.round(s.theta)}°`;
+  $('s-phi').value = s.phi; $('v-phi').textContent = `${Math.round(s.phi)}°`;
+  for (const [k, p] of Object.entries(PLANES)) {
+    const on = p.theta === s.theta && p.phi === s.phi;
+    document.querySelector(`[data-plane="${k}"]`).classList.toggle('active', on);
+  }
+}
+function syncUI() {
+  [...presetBox.children].forEach((b, i) => b.classList.toggle('active', i === state.presetIndex));
+  const isParallel = PRESETS[state.presetIndex].key === 'parallel';
+  $('opt-opposite-wrap').style.display = isParallel ? '' : 'none';
+  $('opt-opposite').checked = state.options.opposite;
+  $('opt-finite-wrap').style.display = PRESETS[state.presetIndex].key === 'solenoid' ? '' : 'none';
+  $('opt-finite').checked = state.options.finite;
+  $('l-aArrow').checked = state.layers.aArrow;
+  $('l-bArrow').checked = state.layers.bArrow;
+  $('l-plane').checked = state.layers.plane;
+  document.querySelectorAll('input[name=l-color]').forEach((r) => { r.checked = r.value === state.layers.color; });
+  $('s-grid').value = state.grid; $('v-grid').textContent = state.grid;
+  applyPlaneVisibility();
+  syncSectionUI();
+}
+
+// ---------------------------------------------------------------- 단축키 (6.2)
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.type !== 'range' && e.target.type !== 'checkbox' && e.target.type !== 'radio') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k >= '1' && k <= String(PRESETS.length)) { loadPreset(parseInt(k, 10) - 1); e.preventDefault(); }
+  else if (k === 'r') cameraPreset('home');
+  else if (k === 'p') { document.body.classList.toggle('present'); onResize(); }
+  else if (k === 'q') togglePanel();
+  else if (k === 'z') setPlane('xy');
+  else if (k === 'x') setPlane('yz');
+  else if (k === 'y') setPlane('zx');
+});
+
+// ---------------------------------------------------------------- 크기, 루프
+// 오른쪽 패널이 열려 있으면 장면의 중심을 패널을 뺀 영역의 가운데로 옮긴다.
+function onResize() {
+  const W = window.innerWidth, H = window.innerHeight;
+  camera.aspect = W / H;
+  const panelOpen = !document.body.classList.contains('panel-closed') && !document.body.classList.contains('present');
+  const P = panelOpen && W > 700 ? document.getElementById('panel').offsetWidth : 0;
+  camera.aspect = (W + P) / H;
+  if (P > 0) camera.setViewOffset(W + P, H, P, 0, W, H);
+  else camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+window.addEventListener('resize', onResize);
+
+let lastT = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  if (fly) {
+    fly.t += dt / fly.dur;
+    const t = Math.min(1, fly.t), e = t * t * (3 - 2 * t);
+    camera.position.lerpVectors(fly.p0, fly.p1, e);
+    controls.target.lerpVectors(fly.t0, fly.t1, e);
+    if (t >= 1) fly = null;
+  }
+  controls.update();
+  updateDots(dt);
+  renderer.render(scene, camera);
+});
+
+// ---------------------------------------------------------------- 시작
+if (isSmall) togglePanel(true); else togglePanel(false);
+loadPreset(0);
+
+// 서비스 워커: 첫 접속 뒤로는 파일을 기기에 두고 쓴다 (서버 부하 최소화). https 또는 localhost에서만 동작.
+if ('serviceWorker' in navigator && window.isSecureContext && !location.search.includes('nosw')) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('service worker 등록 실패', e));
+  // 새 버전이 깔리면 알리기만 한다 (발표 중에 저절로 새로고침되지 않게)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    const el = document.getElementById('info-stats');
+    const note = document.createElement('div');
+    note.textContent = '새 버전을 받았습니다. 새로고침하면 적용됩니다.';
+    note.style.color = '#ffd27a';
+    el.after(note);
+  });
+}
+
+// 디버그·테스트용
+window.__vv = { state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
