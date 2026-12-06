@@ -4,6 +4,7 @@
 import * as THREE from './vendor/three.min.js';
 import { OrbitControls } from './vendor/three.min.js';
 import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX } from './presets.js';
+import { loopPieces, openPathPieces, samplePieces, loopBasis } from './physics.js';
 
 // ---------------------------------------------------------------- 상수
 const HALF = 2.5;            // 단면 사각형 반너비 (장면 단위)
@@ -33,7 +34,20 @@ const state = {
   grid: isSmall ? 40 : 60,
   wireOpacity: 1,     // 도선 불투명도 (슬라이더). 무한장 솔레노이드는 처음 0.4
   currentAnim: true, // 전류 흐름 애니메이션 (끄면 고정 방향 화살표)
+  // M3, M4 (설계서 5, 6.1절)
+  mode: 'view',       // 'view': 드래그 = 카메라 회전, 'edit': 드래그 = 도구
+  tool: 'brush',      // 'brush' 게이지 붓 | 'loop' 고리 | 'path' 열린 경로
+  brush: { k: 2, w: 0.3 },
+  hills: [],          // 게이지 언덕 [cx, cy, cz, k, w] (3.6)
+  strokes: [],        // 붓질마다 찍힌 언덕 수 (되돌리기용)
+  curlCheck: false,   // 수치 회전 검증 (3.3)
+  loop: { show: false, shape: 'circle', c: [0, 0, 0], a: 1.5, b: 1.0, theta: 0, phi: 0 },
+  path: { show: false, p0: [-1.6, -1.2, 0], m: [0, -0.6, 0], p1: [1.6, -1.2, 0] },
 };
+const PATH_HOME = JSON.parse(JSON.stringify(state.path));
+const DERIV_H = 1e-4; // 수치 미분 간격 (3.3, 3.4)
+const MAX_HILLS = 400;
+const CURL_TOL = 1e-3; // 수치 회전 검증 허용치 (M3 완료 기준)
 
 // ---------------------------------------------------------------- 지원 확인
 function fail() { document.getElementById('fallback').hidden = false; }
@@ -300,8 +314,43 @@ scene.add(sectionGroup);
 // 색 평면
 const MAX_GRID = 100;
 let colorTex = null;
-const colorMat = new THREE.MeshBasicMaterial({
-  transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: true, // 깊이를 써서 단면 뒤 도선을 가린다
+// 색은 격자점의 값(값/vmax ∈ [−1, 1])을 텍스처로 올려 픽셀마다 보간하고, 대칭 로그와 색표(LUT)는 셰이더에서 적용한다.
+// 색을 먼저 칠하고 보간하면 부호가 바뀌는 경계(노랑↔파랑)가 격자 칸 모양 계단으로 보인다.
+// s는 8비트 두 채널(상위·하위)에 나눠 담는다. 선형 보간은 채널마다 따로 해도 합이 같다(16비트 정밀도).
+const LUT_N = 512;
+const colorLut = new THREE.DataTexture(new Uint8Array(LUT_N * 4), LUT_N, 1, THREE.RGBAFormat);
+colorLut.magFilter = THREE.LinearFilter; colorLut.minFilter = THREE.LinearFilter;
+let lutFilled = false;
+function fillLut() { // 색 지도(colorFor)가 아래에 정의되므로 처음 칠할 때 채운다
+  const data = colorLut.image.data, rgb = [0, 0, 0];
+  for (let i = 0; i < LUT_N; i++) {
+    colorFor(-1 + (2 * i) / (LUT_N - 1), rgb, 0);
+    data[i * 4] = rgb[0]; data[i * 4 + 1] = rgb[1]; data[i * 4 + 2] = rgb[2]; data[i * 4 + 3] = 255;
+  }
+  colorLut.needsUpdate = true;
+  lutFilled = true;
+}
+const colorMat = new THREE.ShaderMaterial({
+  uniforms: { map: { value: null }, lut: { value: colorLut }, opacity: { value: 0.88 } },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D map, lut;
+    uniform float opacity;
+    varying vec2 vUv;
+    void main() {
+      vec4 t = texture2D(map, vUv);
+      float v = (t.r * 255.0 * 256.0 + t.g * 255.0) / 65535.0 * 2.0 - 1.0; // 값 / vmax, [−1, 1]
+      // 대칭 로그 (app.js symlog와 같은 식): 값을 먼저 보간하고 색은 그다음에 정한다
+      float v0 = ${Math.pow(10, -COLOR_DECADES).toExponential()};
+      float s = sign(v) * log(1.0 + abs(v) / v0) / log(1.0 + 1.0 / v0);
+      float x = ((s + 1.0) * 0.5 * ${LUT_N - 1}.0 + 0.5) / ${LUT_N}.0;
+      gl_FragColor = vec4(texture2D(lut, vec2(x, 0.5)).rgb, opacity);   // LUT 값이 곧 화면 sRGB 값
+    }`,
+  transparent: true, side: THREE.DoubleSide, depthWrite: true, // 깊이를 써서 단면 뒤 도선을 가린다
+  // 단면 위 화살표가 양면 어디서 봐도 보이게, 색 평면의 깊이를 살짝 뒤로 민다 (화살표는 평면과 같은 높이에 그린다)
+  polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
 });
 const colorMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), colorMat);
 colorMesh.renderOrder = 1;
@@ -381,12 +430,147 @@ function makeArrowMesh(color, lift) {
   mesh.count = 0;
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
-  mesh.position.z = lift; // 색 평면 위로 살짝 띄움
+  // 화살표는 단면과 같은 높이(양면에서 보이게). 색 평면은 polygonOffset으로 깊이를 뒤로 민다.
+  // A·B 화살표가 겹칠 때 그리는 순서만 lift로 나눈다 (B가 위).
+  mesh.renderOrder = 2 + lift;
   sectionGroup.add(mesh);
   return mesh;
 }
-const aArrows = makeArrowMesh(A_COLOR, 0.004);
-const bArrows = makeArrowMesh(B_COLOR, 0.006);
+const aArrows = makeArrowMesh(A_COLOR, 0);
+const bArrows = makeArrowMesh(B_COLOR, 0.1);
+
+// ---------------------------------------------------------------- 게이지 언덕 표시, 고리·열린 경로 (M3, M4)
+// 언덕 중심: 작은 공. k > 0 주황, k < 0 하늘. 크기는 폭 w에 비례.
+const hillGeo = new THREE.SphereGeometry(1, 12, 8);
+const hillMats = [
+  // 언덕은 단면 위에 찍히므로 단면 색에 묻히지 않게 깊이 검사 없이 그린다
+  new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.6, depthWrite: false, depthTest: false }),
+  new THREE.MeshBasicMaterial({ color: 0x50b8ff, transparent: true, opacity: 0.6, depthWrite: false, depthTest: false }),
+];
+const hillMeshes = hillMats.map((mat) => {
+  const m = new THREE.InstancedMesh(hillGeo, mat, MAX_HILLS);
+  m.count = 0; m.frustumCulled = false; m.renderOrder = 3;
+  scene.add(m);
+  return m;
+});
+function buildHillMarkers() {
+  const cnt = [0, 0];
+  const mtx = new THREE.Matrix4();
+  for (const h of state.hills) {
+    const which = h[3] >= 0 ? 0 : 1;
+    const r = 0.03 + 0.05 * h[4];
+    mtx.makeScale(r, r, r);
+    mtx.setPosition(h[0], h[1], h[2]);
+    hillMeshes[which].setMatrixAt(cnt[which]++, mtx);
+  }
+  hillMeshes.forEach((m, i) => { m.count = cnt[i]; m.instanceMatrix.needsUpdate = true; });
+}
+
+// 굵은 선(원기둥 이어 붙이기). 프로젝터에서 1픽셀 선은 안 보인다.
+const TUBE_MAX = 600;
+function makeTube(color, radius) {
+  const mat = new THREE.MeshBasicMaterial({ color });
+  const mesh = new THREE.InstancedMesh(cylGeo, mat, TUBE_MAX);
+  mesh.count = 0; mesh.frustumCulled = false; mesh.renderOrder = 3;
+  mesh.userData.radius = radius;
+  scene.add(mesh);
+  return mesh;
+}
+function setTube(mesh, pts, closed) {
+  const r = mesh.userData.radius;
+  const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), mid = new THREE.Vector3(), z = new THREE.Vector3(0, 0, 1);
+  const n = closed ? pts.length : pts.length - 1;
+  let c = 0;
+  for (let i = 0; i < n && c < TUBE_MAX; i++) {
+    a.fromArray(pts[i]); b.fromArray(pts[(i + 1) % pts.length]);
+    d.subVectors(b, a);
+    const len = d.length();
+    if (len < 1e-9) continue;
+    q.setFromUnitVectors(z, d.multiplyScalar(1 / len));
+    mid.addVectors(a, b).multiplyScalar(0.5);
+    sc.set(r, r, len + r * 0.8);
+    mtx.compose(mid, q, sc);
+    mesh.setMatrixAt(c++, mtx);
+  }
+  mesh.count = c;
+  mesh.instanceMatrix.needsUpdate = true;
+}
+// 방향 표시 원뿔 (경로를 도는 방향 = 적분 방향)
+function makeCones(color, count) {
+  const geo = new THREE.ConeGeometry(0.06, 0.18, 12).rotateX(Math.PI / 2);
+  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color }), count);
+  mesh.count = 0; mesh.frustumCulled = false; mesh.renderOrder = 3;
+  scene.add(mesh);
+  return mesh;
+}
+function setCones(mesh, pieces, fractions) {
+  const o = [0, 0, 0], d = [0, 0, 0], pos = new THREE.Vector3(), dir = new THREE.Vector3(), q = new THREE.Quaternion();
+  const z = new THREE.Vector3(0, 0, 1), one = new THREE.Vector3(1, 1, 1), m = new THREE.Matrix4();
+  let c = 0;
+  for (const f of fractions) {
+    const x = f * pieces.length, k = Math.min(pieces.length - 1, Math.floor(x));
+    pieces[k].r(x - k, o); pieces[k].dr(x - k, d);
+    pos.fromArray(o); dir.fromArray(d).normalize();
+    q.setFromUnitVectors(z, dir);
+    m.compose(pos, q, one);
+    mesh.setMatrixAt(c++, m);
+  }
+  mesh.count = c;
+  mesh.instanceMatrix.needsUpdate = true;
+}
+function makeKnob(color, radius) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12), new THREE.MeshBasicMaterial({ color })));
+  const hit = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.2, radius * 2.5), 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
+  hit.name = 'hit';
+  g.add(hit);
+  g.renderOrder = 3;
+  scene.add(g);
+  return g;
+}
+
+const LOOP_COLOR = 0x4fd8ec, PATH_COLOR = 0xff6fcf;
+const loopTube = makeTube(LOOP_COLOR, 0.018);
+const loopCones = makeCones(LOOP_COLOR, 4);
+const loopKnob = makeKnob(LOOP_COLOR, 0.07);
+const loopNormal = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.012, 0.012, 0.45, 8).rotateX(Math.PI / 2).translate(0, 0, 0.225),
+  new THREE.MeshBasicMaterial({ color: LOOP_COLOR }));
+loopNormal.renderOrder = 3;
+loopKnob.add(loopNormal);
+const pathTube = makeTube(PATH_COLOR, 0.018);
+const pathCones = makeCones(PATH_COLOR, 3);
+const pathKnobs = { p0: makeKnob(PATH_COLOR, 0.07), m: makeKnob(0xffc0ea, 0.05), p1: makeKnob(PATH_COLOR, 0.07) };
+
+function buildLoop() {
+  const L = state.loop;
+  for (const o of [loopTube, loopCones, loopKnob]) o.visible = L.show;
+  if (!L.show) return;
+  const lp = loopSpec();
+  const pcs = loopPieces(lp);
+  setTube(loopTube, samplePieces(pcs, lp.shape === 'rect' ? 1 : 160), true);
+  setCones(loopCones, pcs, [0.125, 0.375, 0.625, 0.875]);
+  loopKnob.position.fromArray(L.c);
+  const { n } = loopBasis(lp);
+  loopNormal.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...n));
+}
+function buildPath() {
+  const P = state.path;
+  for (const o of [pathTube, pathCones, ...Object.values(pathKnobs)]) o.visible = P.show;
+  if (!P.show) return;
+  const pcs = openPathPieces(P);
+  const pts = samplePieces(pcs, 120);
+  pts.push([...P.p1]);
+  setTube(pathTube, pts, false);
+  setCones(pathCones, pcs, [0.25, 0.5, 0.75]);
+  for (const k of ['p0', 'm', 'p1']) pathKnobs[k].position.fromArray(P[k]);
+}
+// 화면의 고리 설정 → physics.js 고리 { shape, c, a, b, theta, phi }
+function loopSpec() {
+  const L = state.loop;
+  return { shape: L.shape === 'rect' ? 'rect' : 'ellipse', c: L.c, a: L.a, b: L.shape === 'circle' ? L.a : L.b, theta: L.theta, phi: L.phi };
+}
 
 function placeSectionGroup(sec) {
   const { n, u, v, origin } = sectionBasis(sec);
@@ -428,7 +612,7 @@ function percentile(arr, p) {
 
 // ---------------------------------------------------------------- 단면 데이터 → 그림
 let field = null; // { N, data: Float32Array(N*N*6), sec }
-const fieldStats = { A: 0, B: 0 };
+const fieldStats = { A: 0, B: 0, curl: null };
 let colorShift = 0;
 // 척도 고정: 켜면 지금의 색 최대값·상수·화살표 기준값을 붙잡아 둔다.
 // 꺼져 있으면 매번 단면 값의 98% 백분위수로 다시 맞추므로, 단면을 기울여 값이 통째로 커지거나 작아져도 색은 같아 보인다.
@@ -445,6 +629,19 @@ function computeStats() {
   // 98번째 백분위수: 도선 바로 옆의 발산값에 척도가 끌려가지 않게
   fieldStats.A = percentile(magA, 0.98) || 1;
   fieldStats.B = percentile(magB, 0.98) || 1;
+  // 3.3 수치 회전 검증: max |∇×A′ − B| / (|B|의 98% 값). 솔레노이드 벽(B가 끊기는 곳)은 뺀다.
+  fieldStats.curl = null;
+  if (field.deriv) {
+    // 점마다 |∇×A′ − B| / max(|B|, 기준값). 도선 바로 옆처럼 B가 큰 곳은 그 점의 |B|에 견준다.
+    let mx = 0, skipped = 0;
+    for (let k = 0; k < N * N; k++) {
+      const e = field.deriv[k * 2 + 1];
+      if (Number.isNaN(e)) { skipped++; continue; }
+      const r = e / Math.max(magB[k], fieldStats.B);
+      if (r > mx) mx = r;
+    }
+    fieldStats.curl = { rel: mx, skipped, n: N * N };
+  }
 }
 
 function renderField() {
@@ -461,9 +658,14 @@ function renderField() {
   if (which !== 'none') {
     const off = which === 'An' ? 0 : 3;
     const vals = new Float32Array(N * N);
-    for (let k = 0; k < N * N; k++) {
-      const o = k * 6 + off;
-      vals[k] = data[o] * n[0] + data[o + 1] * n[1] + data[o + 2] * n[2];
+    if (which === 'div') {
+      // ∇·A′ (수치 중심차분, 3.4). 쿨롱 게이지면 수치 잡음, 붓질한 곳만 ∇²λ.
+      if (field.deriv) for (let k = 0; k < N * N; k++) vals[k] = field.deriv[k * 2];
+    } else {
+      for (let k = 0; k < N * N; k++) {
+        const o = k * 6 + off;
+        vals[k] = data[o] * n[0] + data[o + 1] * n[1] + data[o + 2] * n[2];
+      }
     }
     // A_n에 큰 상수가 얹혀 있으면(긴 직선 도선: 로그 발산하는 기준값) 색이 한 가지로 뭉개진다.
     // 상수를 더하고 빼는 것은 게이지 자유도라 물리와 무관하므로(설계서 3.5, 13절) 중앙값을 빼고 범례에 밝힌다.
@@ -482,22 +684,23 @@ function renderField() {
     }
     const absVals = vals.map(Math.abs);
     const ref = which === 'An' ? fieldStats.A : fieldStats.B;
-    vmax = locked ? locked.vmax : Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
+    // 발산의 척도 바닥 = |B| 기준값(A의 미분 크기). 쿨롱 게이지의 수치 잡음(~1e−6·|B|)이 색으로 부풀지 않게.
+    vmax = locked ? locked.vmax
+      : which === 'div' ? Math.max(percentile(absVals, 0.995), fieldStats.B, 1e-12)
+        : Math.max(percentile(absVals, 0.98), ref * 1e-3, 1e-12);
     if (scaleLock && !locked) scaleLock[which] = { vmax, shift: colorShift };
+    if (!lutFilled) fillLut();
     const rgba = new Uint8Array(N * N * 4);
-    const rgb = [0, 0, 0];
     for (let k = 0; k < N * N; k++) {
-      colorFor(symlog(vals[k], vmax), rgb, 0);
-      rgba[k * 4] = rgb[0]; rgba[k * 4 + 1] = rgb[1]; rgba[k * 4 + 2] = rgb[2]; rgba[k * 4 + 3] = 255;
+      const q = Math.round(((Math.max(-1, Math.min(1, vals[k] / vmax)) + 1) / 2) * 65535);
+      rgba[k * 4] = q >> 8; rgba[k * 4 + 1] = q & 255; rgba[k * 4 + 2] = 0; rgba[k * 4 + 3] = 255;
     }
     if (!colorTex || colorTex.image.width !== N) {
       if (colorTex) colorTex.dispose();
       colorTex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
-      colorTex.colorSpace = THREE.SRGBColorSpace;
       colorTex.magFilter = THREE.LinearFilter;
       colorTex.minFilter = THREE.LinearFilter;
-      colorMat.map = colorTex;
-      colorMat.needsUpdate = true;
+      colorMat.uniforms.map.value = colorTex;
     } else {
       colorTex.image.data.set(rgba);
     }
@@ -580,7 +783,8 @@ function updateLegend(which, vmax) {
   document.getElementById('legend-title').innerHTML =
     which === 'An'
       ? (colorShift ? `A<sub>n</sub> − ${fmt(colorShift)} (상수 빼기 = 게이지)` : 'A<sub>n</sub> (A의 단면 수직성분)')
-      : 'B<sub>n</sub> (B의 단면 수직성분)';
+      : which === 'div' ? '∇·A′ (발산, 수치 미분)'
+        : 'B<sub>n</sub> (B의 단면 수직성분)';
   const ticks = document.getElementById('legend-ticks');
   ticks.innerHTML = '';
   for (const v of [vmax, vmax / 10, vmax / 100, 0, -vmax / 100, -vmax / 10, -vmax]) {
@@ -623,38 +827,66 @@ class FieldPool {
     this.pending = null;
     this.nextId = 1;
     this.onResult = null;
+    // 경로 적분은 워커 0 하나가 맡는다. 계산 중에 새 요청이 오면 가장 최신 것만 남긴다.
+    this.pathBusy = false;
+    this.pathPending = null;
+    this.onPaths = null;
   }
   setWires(segs, sols) {
-    for (const w of this.workers) w.postMessage({ type: 'wires', segs, sols });
+    for (const w of this.workers) w.postMessage({ type: 'wires', segs, sols, eps: EPS });
   }
-  request(sec, N) {
-    this.pending = { sec: { ...sec }, N };
+  setGauge(hills) {
+    for (const w of this.workers) w.postMessage({ type: 'gauge', hills: new Float64Array(hills.flat()) });
+  }
+  request(sec, N, deriv = false) {
+    this.pending = { sec: { ...sec }, N, deriv };
     if (!this.busy) this.dispatch();
+  }
+  requestPaths(job) {
+    this.pathPending = job;
+    if (!this.pathBusy) this.dispatchPaths();
+  }
+  dispatchPaths() {
+    const job = this.pathPending;
+    this.pathPending = null;
+    if (!job) return;
+    this.pathBusy = true;
+    this.workers[0].postMessage({ type: 'paths', id: this.nextId++, eps: EPS, ...job });
   }
   dispatch() {
     const job = this.pending;
     this.pending = null;
     if (!job) return;
-    const { sec, N } = job;
+    const { sec, N, deriv } = job;
     const { origin, u, v } = sectionBasis(sec);
     const id = this.nextId++;
     const W = this.workers.length;
-    this.busy = { id, N, sec, buf: new Float32Array(N * N * 6), remaining: 0, t0: performance.now() };
+    this.busy = {
+      id, N, sec, buf: new Float32Array(N * N * 6), dbuf: deriv ? new Float32Array(N * N * 2) : null,
+      remaining: 0, t0: performance.now(),
+    };
     for (let k = 0; k < W; k++) {
       const row0 = Math.floor((k * N) / W), row1 = Math.floor(((k + 1) * N) / W);
       if (row1 <= row0) continue;
       this.busy.remaining++;
-      this.workers[k].postMessage({ type: 'section', id, origin, u, v, half: HALF, N, row0, row1, eps: EPS });
+      this.workers[k].postMessage({ type: 'section', id, origin, u, v, half: HALF, N, row0, row1, eps: EPS, deriv, h: DERIV_H });
     }
   }
   onPart(msg) {
+    if (msg.type === 'paths') {
+      this.pathBusy = false;
+      if (this.onPaths) this.onPaths(msg);
+      this.dispatchPaths();
+      return;
+    }
     const job = this.busy;
     if (!job || msg.id !== job.id) return;
     job.buf.set(msg.buf, msg.row0 * job.N * 6);
+    if (job.dbuf && msg.dbuf) job.dbuf.set(msg.dbuf, msg.row0 * job.N * 2);
     if (--job.remaining > 0) return;
     this.busy = null;
     const ms = performance.now() - job.t0;
-    if (this.onResult) this.onResult({ N: job.N, data: job.buf, sec: job.sec, ms });
+    if (this.onResult) this.onResult({ N: job.N, data: job.buf, deriv: job.dbuf, sec: job.sec, ms });
     this.dispatch();
   }
 }
@@ -670,15 +902,20 @@ pool.onResult = (res) => {
   computeStats();
   renderField();
   updateInfo(res);
+  if (state.curlCheck) updateNumbers();
 };
+pool.onPaths = (res) => { pathRes = res; updateNumbers(); };
 
 // 슬라이더를 끄는 동안 계산이 느리면 격자를 반으로 줄여 따라가고, 손을 떼면 원래 격자로.
+// 발산 레이어나 수치 회전 검증이 켜져 있으면 수치 미분도 같이 (점마다 A′ 6번 더).
+function needDeriv() { return state.layers.color === 'div' || state.curlCheck; }
 function requestSection(interactive = false) {
   const coarse = interactive && lastMs > 45;
   const N = coarse ? Math.max(16, Math.round(state.grid / 2)) : state.grid;
-  pool.request(state.section, N);
+  const deriv = needDeriv();
+  pool.request(state.section, N, deriv);
   clearTimeout(interactiveTimer);
-  if (coarse) interactiveTimer = setTimeout(() => pool.request(state.section, state.grid), 180);
+  if (coarse) interactiveTimer = setTimeout(() => pool.request(state.section, state.grid, needDeriv()), 180);
 }
 
 // ---------------------------------------------------------------- 프리셋
@@ -696,8 +933,16 @@ function loadPreset(index, { keepView = true } = {}) {
   applyWireOpacity();
   if (scaleLock) { scaleLock = null; $('l-lock').checked = false; }
   state.layers = { ...state.layers, ...p.layers };
+  // 프리셋을 바꾸면 쿨롱 게이지에서 다시 시작
+  state.hills = []; state.strokes = []; hillsFullWarned = false;
+  pool.setGauge(state.hills);
+  buildHillMarkers();
+  if (p.loop) state.loop = { ...state.loop, ...JSON.parse(JSON.stringify(p.loop)) };
+  buildLoop(); buildPath();
   syncUI();
   requestSection();
+  pathRes = null;
+  requestPaths();
   if (!keepView) flyTo(HOME.pos, HOME.target);
 }
 
@@ -730,48 +975,270 @@ function cameraPreset(name) {
   else flyTo(HOME.pos, HOME.target);
 }
 
-// ---------------------------------------------------------------- 단면 손잡이 끌기
+// ---------------------------------------------------------------- 끌기: 단면 손잡이, 고리·경로 손잡이, 편집 도구
+// 손잡이(단면 흰 공, 고리 하늘색 공, 경로 분홍 공)는 보기·편집 상태 모두에서 끈다.
+// 편집 상태에서 단면 위를 누르면 현재 도구가 동작한다(6.1). 그때 카메라 회전은 잠긴다.
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
-let dragging = null;
+let dragging = null; // { kind: 'section' | 'knob' | 'brush' | 'loop' | 'path', ... }
 function setPointer(e) {
   const r = renderer.domElement.getBoundingClientRect();
   pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
 }
+// 마우스 광선이 단면 사각형과 만나는 점 (없으면 null)
+function sectionHit() {
+  const { n, u, v, origin } = sectionBasis(state.section);
+  const r = raycaster.ray;
+  const nv = new THREE.Vector3(...n);
+  const den = nv.dot(r.direction);
+  if (Math.abs(den) < 1e-6) return null;
+  const o = new THREE.Vector3(...origin);
+  const t = o.clone().sub(r.origin).dot(nv) / den;
+  if (t < 0) return null;
+  const p = r.origin.clone().addScaledVector(r.direction, t);
+  const d = p.clone().sub(o);
+  if (Math.abs(d.dot(new THREE.Vector3(...u))) > HALF || Math.abs(d.dot(new THREE.Vector3(...v))) > HALF) return null;
+  return [p.x, p.y, p.z];
+}
+// 카메라를 마주 보는 평면(점 P를 지남) 위의 마우스 점
+function cameraPlaneHit(P) {
+  const nv = camera.getWorldDirection(new THREE.Vector3());
+  const r = raycaster.ray;
+  const den = nv.dot(r.direction);
+  if (Math.abs(den) < 1e-6) return null;
+  const t = new THREE.Vector3(...P).sub(r.origin).dot(nv) / den;
+  const out = r.origin.clone().addScaledVector(r.direction, t);
+  return [out.x, out.y, out.z];
+}
+const clampBox = (p) => p.map((x) => THREE.MathUtils.clamp(x, -3, 3));
+
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (!state.layers.plane || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   setPointer(e);
   raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(handle.getObjectByName('handle-hit'), false);
-  if (!hit.length) return;
-  const { n } = sectionBasis(state.section);
-  const nv = new THREE.Vector3(...n);
-  // 손잡이 위치 = 단면 원점 + 평면 안 모서리. 이 점을 지나는 법선 방향 직선을 따라 움직인다.
-  const anchor = handle.getWorldPosition(new THREE.Vector3()).addScaledVector(nv, -state.section.offset);
-  dragging = { nv, anchor, startOffset: state.section.offset, startT: rayLineParam(nv, anchor) };
+  dragging = null;
+  // 1) 고리·경로 손잡이 (가장 가까운 것)
+  const knobs = [];
+  if (state.loop.show) knobs.push(['loop', loopKnob]);
+  if (state.path.show) for (const k of ['p0', 'm', 'p1']) knobs.push([k, pathKnobs[k]]);
+  let best = null;
+  for (const [name, g] of knobs) {
+    const hit = raycaster.intersectObject(g.getObjectByName('hit'), false);
+    if (hit.length && (!best || hit[0].distance < best.d)) best = { name, d: hit[0].distance };
+  }
+  if (best) {
+    const P = best.name === 'loop' ? state.loop.c : state.path[best.name];
+    const grab = cameraPlaneHit(P);
+    dragging = { kind: 'knob', name: best.name, offset: grab ? P.map((x, i) => x - grab[i]) : [0, 0, 0], anchor: [...P] };
+  }
+  // 2) 단면 손잡이
+  if (!dragging && state.layers.plane && raycaster.intersectObject(handle.getObjectByName('handle-hit'), false).length) {
+    const { n } = sectionBasis(state.section);
+    const nv = new THREE.Vector3(...n);
+    // 손잡이 위치 = 단면 원점 + 평면 안 모서리. 이 점을 지나는 법선 방향 직선을 따라 움직인다.
+    const anchor = handle.getWorldPosition(new THREE.Vector3()).addScaledVector(nv, -state.section.offset);
+    dragging = { kind: 'section', nv, anchor, startOffset: state.section.offset, startT: rayLineParam(nv, anchor) };
+  }
+  // 3) 편집 상태: 단면 위에서 도구
+  if (!dragging && state.mode === 'edit') {
+    const p = sectionHit();
+    if (p) dragging = startTool(p);
+  }
+  if (!dragging) return;
   controls.enabled = false;
   renderer.domElement.setPointerCapture(e.pointerId);
   e.stopPropagation();
 }, true);
+
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (!dragging) return;
   setPointer(e);
   raycaster.setFromCamera(pointer, camera);
-  const t = rayLineParam(dragging.nv, dragging.anchor);
-  const off = THREE.MathUtils.clamp(dragging.startOffset + (t - dragging.startT), -2.5, 2.5);
-  state.section.offset = Math.round(off * 100) / 100;
-  syncSectionUI();
-  previewSection();
-  requestSection(true);
+  const d = dragging;
+  if (d.kind === 'section') {
+    const t = rayLineParam(d.nv, d.anchor);
+    const off = THREE.MathUtils.clamp(d.startOffset + (t - d.startT), -2.5, 2.5);
+    state.section.offset = Math.round(off * 100) / 100;
+    syncSectionUI();
+    previewSection();
+    requestSection(true);
+  } else if (d.kind === 'knob') {
+    const hit = cameraPlaneHit(d.anchor);
+    if (!hit) return;
+    moveKnob(d.name, clampBox(hit.map((x, i) => x + d.offset[i])));
+  } else {
+    const p = sectionHit();
+    if (p) moveTool(d, p);
+  }
 });
-function endDrag(e) {
+function endDrag() {
   if (!dragging) return;
+  const d = dragging;
   dragging = null;
   controls.enabled = true;
-  requestSection(false);
+  if (d.kind === 'section') requestSection(false);
+  else if (d.kind !== 'knob') endTool(d);
+  else requestPaths();
 }
 renderer.domElement.addEventListener('pointerup', endDrag);
 renderer.domElement.addEventListener('pointercancel', endDrag);
+
+function moveKnob(name, P) {
+  if (name === 'loop') {
+    state.loop.c = P;
+    syncLoopUI();
+    buildLoop();
+  } else {
+    const path = state.path;
+    if (name === 'm') path.m = P;
+    else {
+      // 끝점을 옮겨도 휜 정도(가운데 점 − 두 끝의 중점)는 그대로
+      const bend = path.m.map((x, i) => x - 0.5 * (path.p0[i] + path.p1[i]));
+      path[name] = P;
+      path.m = bend.map((x, i) => x + 0.5 * (path.p0[i] + path.p1[i]));
+    }
+    buildPath();
+  }
+  requestPaths();
+}
+
+// 편집 도구
+function startTool(p) {
+  if (state.tool === 'brush') {
+    const d = { kind: 'brush', last: p, cur: p, start: state.hills.length };
+    stamp(p);
+    // 누르고 있으면 계속 찍힌다 (5절)
+    d.timer = setInterval(() => stamp(d.cur), 160);
+    return d;
+  }
+  if (state.tool === 'loop') {
+    state.loop.show = true;
+    moveKnob('loop', p);
+    syncLoopUI();
+    return { kind: 'loop' };
+  }
+  if (state.tool === 'path') {
+    const d = { kind: 'path', before: JSON.parse(JSON.stringify(state.path)), p0: p };
+    state.path = { show: true, p0: p, m: p, p1: p };
+    syncPathUI();
+    return d;
+  }
+  return null;
+}
+function moveTool(d, p) {
+  if (d.kind === 'brush') {
+    d.cur = p;
+    const dist = Math.hypot(p[0] - d.last[0], p[1] - d.last[1], p[2] - d.last[2]);
+    if (dist > 0.4 * state.brush.w) { stamp(p); d.last = p; }
+  } else if (d.kind === 'loop') {
+    moveKnob('loop', p);
+  } else if (d.kind === 'path') {
+    state.path.p1 = p;
+    state.path.m = p.map((x, i) => 0.5 * (x + d.p0[i]));
+    buildPath();
+    requestPaths();
+  }
+}
+function endTool(d) {
+  if (d.kind === 'brush') {
+    clearInterval(d.timer);
+    const n = state.hills.length - d.start;
+    if (n > 0) state.strokes.push(n);
+    requestSection(false);
+  } else if (d.kind === 'path') {
+    const P = state.path;
+    // 끌지 않고 누르기만 했으면 원래 경로로
+    if (Math.hypot(P.p1[0] - P.p0[0], P.p1[1] - P.p0[1], P.p1[2] - P.p0[2]) < 0.05) state.path = d.before;
+    buildPath();
+    requestPaths();
+  } else requestPaths();
+}
+
+// ---------------------------------------------------------------- 게이지 (3.6, 5절)
+let hillsFullWarned = false;
+function stamp(p) {
+  if (state.brush.k === 0) return;
+  if (state.hills.length >= MAX_HILLS) {
+    if (!hillsFullWarned) toast(`언덕이 ${MAX_HILLS}개로 가득 찼습니다. U(하나 지우기)나 C(쿨롱으로)를 쓰세요.`);
+    hillsFullWarned = true;
+    return;
+  }
+  state.hills.push([p[0], p[1], p[2], state.brush.k, state.brush.w]);
+  gaugeChanged(true);
+}
+function gaugeChanged(interactive = false) {
+  pool.setGauge(state.hills);
+  buildHillMarkers();
+  requestSection(interactive);
+  requestPaths();
+  updateNumbers();
+}
+function resetGauge() {
+  if (!state.hills.length) return;
+  state.hills = []; state.strokes = []; hillsFullWarned = false;
+  gaugeChanged();
+  toast('쿨롱 게이지로 되돌렸습니다 (∇·A = 0)');
+}
+function undoStroke() {
+  const n = state.strokes.pop();
+  if (!n) return;
+  state.hills.splice(state.hills.length - n, n);
+  hillsFullWarned = false;
+  gaugeChanged();
+}
+
+// ---------------------------------------------------------------- 경로 적분 (3.7)
+let pathRes = null;
+function requestPaths() {
+  const job = {};
+  if (state.loop.show) job.loop = loopSpec();
+  if (state.path.show) job.path = { p0: state.path.p0, m: state.path.m, p1: state.path.p1 };
+  if (!job.loop && !job.path) { updateNumbers(); return; }
+  pool.requestPaths(job);
+}
+
+// 수치 패널 (6.2: 왼쪽 위)
+function num(x) {
+  if (Math.abs(x) < 1e-8) return '0'; // 수치 잡음
+  const a = Math.abs(x);
+  if (a >= 1e-3 && a < 1e5) return x.toPrecision(5).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return x.toExponential(2).replace('e', '×10^').replace('+', '');
+}
+function diffText(a, b) {
+  const m = Math.max(Math.abs(a), Math.abs(b));
+  if (m < 1e-6) return '둘 다 0';
+  return `상대 차이 ${(Math.abs(a - b) / m).toExponential(1)}`;
+}
+function updateNumbers() {
+  const rows = [];
+  const nh = state.hills.length;
+  rows.push(nh ? `<div>게이지: λ 언덕 ${nh}개 <span class="dim">(C = 쿨롱으로)</span></div>`
+    : '<div>게이지: 쿨롱 <span class="dim">(∇·A = 0)</span></div>');
+  if (state.loop.show) {
+    const r = pathRes && pathRes.loop;
+    rows.push(r
+      ? `<div class="loopc">고리 ∮A′·dl = <b>${num(r.total)}</b></div>
+         <div class="loopc">면 ∫B·da = <b>${num(r.flux)}</b> <span class="dim">(${diffText(r.total, r.flux)})</span></div>
+         ${r.wireOnSurface ? '<div class="warn">⚠ 도선이 고리 면 위에 놓여 있어 면 적분이 맞지 않습니다. 고리를 띄우거나 기울이세요.</div>' : ''}`
+      : '<div class="loopc">고리: 계산 중…</div>');
+  }
+  if (state.path.show) {
+    const r = pathRes && pathRes.path;
+    rows.push(r
+      ? `<div class="pathc">열린 경로 ∫A′·dl = <b>${num(r.total)}</b></div>
+         <div class="pathc dim">= 쿨롱 부분 ${num(r.coulomb)} + 게이지 부분 ∫∇λ·dl ${num(r.gauge)}</div>
+         <div class="pathc">λ(끝) − λ(시작) = <b>${num(r.dLambda)}</b></div>`
+      : '<div class="pathc">열린 경로: 계산 중…</div>');
+  }
+  if (state.curlCheck) {
+    const c = fieldStats.curl;
+    rows.push(c
+      ? `<div>수치 회전 검증: max |∇×A′ − B| / |B| = <b>${c.rel.toExponential(1)}</b> ${c.rel < CURL_TOL ? '✓' : '✗'} <span class="dim">(허용치 ${CURL_TOL})</span>
+         <span class="dim">(단면 점 ${c.n - c.skipped}개${c.skipped ? `, 솔레노이드 벽 위 ${c.skipped}개 제외` : ''}, h = ${DERIV_H})</span></div>`
+      : '<div>수치 회전 검증: 계산 중…</div>');
+  }
+  $('numbers').innerHTML = rows.join('');
+}
 // 마우스 광선과 직선 (anchor + t·dir)의 가장 가까운 점의 t
 function rayLineParam(dir, anchor) {
   const r = raycaster.ray;
@@ -810,6 +1277,7 @@ function reloadWiresOnly() {
   pool.setWires(segs, sols);
   buildWires(wires);
   requestSection();
+  requestPaths();
 }
 
 const PLANES = { xy: SECTION_XY, yz: SECTION_YZ, zx: SECTION_ZX };
@@ -863,7 +1331,92 @@ function setScaleLock(on) {
 }
 $('l-lock').addEventListener('change', (e) => setScaleLock(e.target.checked));
 document.querySelectorAll('input[name=l-color]').forEach((r) =>
-  r.addEventListener('change', () => { state.layers.color = r.value; renderField(); }));
+  r.addEventListener('change', () => {
+    state.layers.color = r.value;
+    if (needDeriv() && !(field && field.deriv)) requestSection(); else renderField();
+  }));
+
+// ---- 게이지·경로 패널 (M3, M4)
+function setMode(mode) {
+  state.mode = mode;
+  controls.enableRotate = mode === 'view';
+  document.body.classList.toggle('edit-mode', mode === 'edit');
+  syncToolUI();
+}
+function setTool(tool) {
+  state.tool = tool;
+  if (tool === 'loop' && !state.loop.show) { state.loop.show = true; buildLoop(); requestPaths(); }
+  if (tool === 'path' && !state.path.show) { state.path.show = true; buildPath(); requestPaths(); }
+  setMode('edit');
+}
+$('mode-view').addEventListener('click', () => setMode('view'));
+$('mode-edit').addEventListener('click', () => setMode('edit'));
+document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+const TOOL_HINT = {
+  brush: '단면을 누르면 λ 언덕이 찍힙니다. 누른 채 끌거나 가만히 있으면 계속 찍힙니다.',
+  loop: '단면을 누르면 고리 중심이 그리로 옵니다.',
+  path: '단면 위를 누른 채 끌면 새 직선 경로.',
+};
+function syncToolUI() {
+  $('mode-view').classList.toggle('active', state.mode === 'view');
+  $('mode-edit').classList.toggle('active', state.mode === 'edit');
+  document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+  document.querySelectorAll('.tool-opts').forEach((d) => { d.style.display = d.dataset.for === state.tool ? '' : 'none'; });
+  const badge = $('mode-badge');
+  badge.hidden = state.mode !== 'edit';
+  badge.textContent = `편집: ${{ brush: '게이지 붓', loop: '고리', path: '열린 경로' }[state.tool]} · Space = 보기로`;
+  $('tool-hint').textContent = state.mode === 'edit'
+    ? `편집 중 (카메라 회전 잠김, 휠 확대·오른쪽 드래그 이동은 됨): ${TOOL_HINT[state.tool]}`
+    : '보기 상태: 드래그 = 카메라 회전. 도구를 고르면 편집 상태가 됩니다.';
+  $('s-bk').value = state.brush.k; $('v-bk').textContent = (state.brush.k > 0 ? '+' : '') + state.brush.k.toFixed(1);
+  $('s-bw').value = state.brush.w; $('v-bw').textContent = state.brush.w.toFixed(2);
+  $('l-curlcheck').checked = state.curlCheck;
+  syncLoopUI(); syncPathUI();
+}
+$('s-bk').addEventListener('input', (e) => { state.brush.k = parseFloat(e.target.value); syncToolUI(); });
+$('s-bw').addEventListener('input', (e) => { state.brush.w = parseFloat(e.target.value); syncToolUI(); });
+$('gauge-reset').addEventListener('click', resetGauge);
+$('gauge-undo').addEventListener('click', undoStroke);
+$('l-curlcheck').addEventListener('change', (e) => {
+  state.curlCheck = e.target.checked;
+  updateNumbers();
+  if (state.curlCheck) requestSection();
+});
+
+const LOOP_SLIDERS = { la: 'a', lb: 'b', lth: 'theta', lph: 'phi' };
+function syncLoopUI() {
+  const L = state.loop;
+  $('loop-show').checked = L.show;
+  document.querySelectorAll('[data-shape]').forEach((b) => b.classList.toggle('active', b.dataset.shape === L.shape));
+  $('t-la').textContent = L.shape === 'circle' ? '반지름' : L.shape === 'ellipse' ? '반지름 a (u 방향)' : '반가로 a (u 방향)';
+  $('t-lb').textContent = L.shape === 'ellipse' ? '반지름 b (v 방향)' : '반세로 b (v 방향)';
+  $('w-lb').style.display = L.shape === 'circle' ? 'none' : '';
+  for (const [id, key] of Object.entries(LOOP_SLIDERS)) {
+    $(`s-${id}`).value = L[key];
+    $(`v-${id}`).textContent = key === 'theta' || key === 'phi' ? `${Math.round(L[key])}°` : L[key].toFixed(2);
+  }
+  ['x', 'y', 'z'].forEach((ax, i) => { $(`s-l${ax}`).value = L.c[i]; $(`v-l${ax}`).textContent = L.c[i].toFixed(2); });
+}
+for (const [id, key] of Object.entries(LOOP_SLIDERS)) {
+  $(`s-${id}`).addEventListener('input', (e) => { state.loop[key] = parseFloat(e.target.value); loopChanged(); });
+}
+['x', 'y', 'z'].forEach((ax, i) => $(`s-l${ax}`).addEventListener('input', (e) => {
+  state.loop.c = state.loop.c.map((v, j) => (j === i ? parseFloat(e.target.value) : v));
+  loopChanged();
+}));
+document.querySelectorAll('[data-shape]').forEach((b) => b.addEventListener('click', () => { state.loop.shape = b.dataset.shape; loopChanged(); }));
+$('loop-show').addEventListener('change', (e) => { state.loop.show = e.target.checked; loopChanged(); });
+function loopChanged() { syncLoopUI(); buildLoop(); requestPaths(); updateNumbers(); }
+
+function syncPathUI() { $('path-show').checked = state.path.show; }
+function pathChanged() { syncPathUI(); buildPath(); requestPaths(); updateNumbers(); }
+$('path-show').addEventListener('change', (e) => { state.path.show = e.target.checked; pathChanged(); });
+$('path-straight').addEventListener('click', () => {
+  const P = state.path;
+  P.m = P.p0.map((x, i) => 0.5 * (x + P.p1[i]));
+  pathChanged();
+});
+$('path-reset').addEventListener('click', () => { state.path = { ...JSON.parse(JSON.stringify(PATH_HOME)), show: true }; pathChanged(); });
 function applyPlaneVisibility() {
   frame.visible = state.layers.plane;
   handle.visible = state.layers.plane;
@@ -905,14 +1458,13 @@ function syncUI() {
   $('s-grid').value = state.grid; $('v-grid').textContent = state.grid;
   applyPlaneVisibility();
   syncSectionUI();
+  syncToolUI();
 }
 
 // ---------------------------------------------------------------- 아직 없는 기능 안내
 // 설계서 6.2의 단축키 중 아직 만들지 않은 것은 눌렀을 때 어느 단계 예정인지 알려 준다 (STATUS.md와 맞춘다).
 const PLANNED_KEYS = {
   '5': '샌드박스 프리셋: M6 예정',
-  ' ': '보기/편집 전환: M3 예정 (게이지 붓과 함께)',
-  c: '쿨롱 게이지로 되돌리기: M3 예정',
   s: '공간 모드: M5 예정',
   l: '등고선 그리기: M4b 예정',
   enter: '재생/정지 (시험 전하): M8 예정',
@@ -929,6 +1481,7 @@ function toast(text) {
 // ---------------------------------------------------------------- 단축키 (6.2)
 window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type !== 'range' && e.target.type !== 'checkbox' && e.target.type !== 'radio') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { undoStroke(); e.preventDefault(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k >= '1' && k <= String(PRESETS.length)) { loadPreset(parseInt(k, 10) - 1); e.preventDefault(); }
@@ -937,6 +1490,9 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'q') togglePanel();
   else if (k === 'k') setScaleLock(!scaleLock);
   else if (k === 'i') setCurrentAnim(!state.currentAnim);
+  else if (k === ' ') { setMode(state.mode === 'view' ? 'edit' : 'view'); e.preventDefault(); }
+  else if (k === 'c') resetGauge();
+  else if (k === 'u') undoStroke();
   else if (PLANNED_KEYS[k]) { toast(PLANNED_KEYS[k]); if (k === ' ') e.preventDefault(); }
   else if (k === 'z') setPlane('xy');
   else if (k === 'x') setPlane('yz');
@@ -995,4 +1551,4 @@ if ('serviceWorker' in navigator && window.isSecureContext && !location.search.i
 }
 
 // 디버그·테스트용
-window.__vv = { get dirMesh() { return dirMesh; }, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };
+window.__vv = { get dirMesh() { return dirMesh; }, get pathRes() { return pathRes; }, get fieldStats() { return fieldStats; }, setMode, setTool, stamp, gaugeChanged, requestPaths, loopChanged, pathChanged, state, pool, loadPreset, setPlane, cameraPreset, renderField, computeStats, camera, get field() { return field; }, renderer, scene };

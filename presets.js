@@ -69,6 +69,8 @@ export const PRESETS = [
     key: 'ring',
     name: '원형 고리',
     build() { return [ring(1, 0, 64, 1)]; },
+    // 고리 도구 기본 위치: 도선 고리와 같은 면에 두면 면 적분이 도선을 스쳐 부정확하다. 조금 띄워 둔다 (보이기 여부는 그대로).
+    loop: { shape: 'circle', c: [0, 0, 0.4], a: 0.7, theta: 0, phi: 0 },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },
   },
@@ -102,6 +104,8 @@ export const PRESETS = [
     },
     section: SECTION_XY,
     layers: { aArrow: true, bArrow: false, color: 'Bn' },
+    // 6번 장면(아하로노프-봄): 솔레노이드 바깥 고리 (B = 0인 곳). ∮A·dl = 내부 선속
+    loop: { show: true, shape: 'circle', c: [0, 0, 0], a: 1.5, theta: 0, phi: 0 },
     wireOpacity: 0.4, // 고리가 많아 단면을 가리기 쉬워 처음엔 흐리게 (슬라이더로 조절)
   },
   {
