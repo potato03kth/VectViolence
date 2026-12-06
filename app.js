@@ -28,7 +28,7 @@ if (window.innerWidth < window.innerHeight) HOME.pos.multiplyScalar(Math.min(1.8
 // ---------------------------------------------------------------- 상태
 const state = {
   view: 'space',      // 'space': A만 3D로 (기본) | 'section': 단면 모드
-  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2, layers: 3, layerSpan: 1.5, lineOpacity: 1, arrowOpacity: 0.85 },
+  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2, arrowMode: 'scatter', layers: 3, layerSpan: 1.5, lineOpacity: 1, arrowOpacity: 0.85 },
   presetIndex: 0,
   options: { opposite: false, finite: false },
   section: { ...SECTION_XY },
@@ -806,8 +806,12 @@ function updateFlow(dt) {
   col.needsUpdate = true;
 }
 
-// 층 화살표: 길이는 거의 고정(약한 곳도 방향이 보이게), 크기는 밝기(색)로. 머리는 작게.
-function fillArrows3D(buf, ref, spacing) {
+// 화살표 두 가지 배치 (토글):
+//  scatter: 공간 전체 지터 격자. 길이 ∝ |A| (기준값에서 자름), 밝기 = 로그 |A|
+//  layers : 수평 층 위 규칙 격자. 길이는 거의 고정(약한 곳도 방향이 보이게), 크기는 밝기로
+function fillArrows3D(buf, ref, mode) {
+  const scatter = mode !== 'layers';
+  const spacing = scatter ? (2 * SPACE_HALF) / Math.cbrt(buf.length / 6) : arrowLayout().spacing;
   const n = buf.length / 6;
   shaftMesh = growGlowMesh(shaftMesh, n); headMesh = growGlowMesh(headMesh, n);
   const cs = shaftMesh.geometry.getAttribute('aCol'), ch = headMesh.geometry.getAttribute('aCol');
@@ -819,14 +823,15 @@ function fillArrows3D(buf, ref, spacing) {
     const m = d.length();
     const t = magT(m, ref);
     if (t <= 0) continue;
-    const L = spacing * 0.8 * (0.5 + 0.5 * t);
+    const L = scatter ? spacing * 0.85 * Math.min(1, m / ref) : spacing * 0.8 * (0.5 + 0.5 * t);
+    if (scatter && L < 0.05) continue; // 너무 짧으면 화살표가 아니라 점으로 보인다
     d.multiplyScalar(1 / m);
     q.setFromUnitVectors(z, d);
     const head = L * 0.32, w = L * 0.045;
     const base = p.clone().addScaledVector(d, -L / 2);
     s.set(w, w, L - head); m4.compose(base, q, s); shaftMesh.setMatrixAt(k, m4);
     s.set(w * 3, w * 3, head); m4.compose(base.addScaledVector(d, L - head), q, s); headMesh.setMatrixAt(k, m4);
-    ramp(A_STOPS, 0.15 + 0.85 * t, c);
+    ramp(A_STOPS, scatter ? t : 0.15 + 0.85 * t, c);
     cs.setXYZW(k, c[0], c[1], c[2], 1); ch.setXYZW(k, c[0], c[1], c[2], 1);
     k++;
   }
@@ -852,7 +857,7 @@ function renderSpace() {
   buildFlow(R.A);
   flowMesh.visible = S.aFlow;
   if (R.B && S.bLines) { bTubes = fillTubes(bTubes, R.B, B_STOPS, 0.006, 0.02, 0.25); bTubes.visible = true; } else bTubes.visible = false;
-  if (R.arrows && S.aArrows) { fillArrows3D(R.arrows, R.A.ref, arrowLayout().spacing); shaftMesh.visible = headMesh.visible = true; } else shaftMesh.visible = headMesh.visible = false;
+  if (R.arrows && S.aArrows) { fillArrows3D(R.arrows, R.A.ref, R.arrowMode); shaftMesh.visible = headMesh.visible = true; } else shaftMesh.visible = headMesh.visible = false;
   updateFlow(0);
   updateSpaceLegend();
 }
@@ -866,7 +871,8 @@ function updateSpaceLegend() {
   rows.push(`<div class="sl-bar"></div><div class="sl-ticks"><span>${fmt(R.A.ref * 10 ** -SPACE_DECADES)}</span><span>${fmt(R.A.ref * 10 ** (-SPACE_DECADES / 2))}</span><span>${fmt(R.A.ref)}</span></div>`);
   rows.push('<div class="small">선의 밝기·굵기 = |A| (로그 척도)</div>');
   if (S.aFlow) rows.push('<div class="small">흐르는 빛 = A 방향, 빠를수록 |A|가 큼</div>');
-  if (S.aArrows) rows.push(`<div class="small">화살표: 수평 층 ${S.layers}장 (z = ${arrowLayout().zs.map((v) => v.toFixed(1)).join(', ')}), 밝기 = |A|</div>`);
+  if (S.aArrows && S.arrowMode !== 'layers') rows.push('<div class="small">화살표: 공간에 흩뿌림, 길이 ∝ |A| (최대값에서 자름)</div>');
+  else if (S.aArrows) rows.push(`<div class="small">화살표: 수평 층 ${S.layers}장 (z = ${arrowLayout().zs.map((v) => v.toFixed(1)).join(', ')}), 밝기 = |A|</div>`);
   if (S.bLines) rows.push(`<div class="small"><span class="sw sw-b"></span>B 자기력선${R.B && R.B.off.length > 1 ? '' : ' (이 범위에 없음)'}</div>`);
   if (R.shift && Math.hypot(...R.shift) > 1e-3 * R.A.ref) rows.push(`<div class="small dim">큰 상수 A₀ = (${R.shift.map((x) => x.toFixed(1)).join(', ')})를 뺌: 상수는 게이지(λ = A₀·r), B와 무관</div>`);
   rows.push(`<div class="small dim">유선 ${R.A.off.length - 1}개 · 계산 ${R.ms.toFixed(0)} ms</div>`);
@@ -880,7 +886,8 @@ function requestSpace() {
     half: SPACE_HALF,
     dsepA: dens.dsepA * (isSmall ? 1.25 : 1), maxA: isSmall ? Math.round(dens.maxA * 0.6) : dens.maxA,
     wantB: S.bLines, dsepB: 0.3, maxB: 40,
-    arrowsN: S.aArrows ? arrowLayout().n : 0, arrowHalf: arrowLayout().half, arrowZs: arrowLayout().zs,
+    arrowMode: S.arrowMode,
+    arrowsN: S.aArrows ? (S.arrowMode === 'layers' ? arrowLayout().n : (isSmall ? 7 : 10)) : 0, arrowHalf: arrowLayout().half, arrowZs: arrowLayout().zs,
     seedGrid: isSmall ? 12 : 16,
     shiftA: PRESETS[state.presetIndex].key === 'parallel',
   });
@@ -1806,7 +1813,7 @@ document.querySelectorAll('[data-viewmode]').forEach((b) => b.addEventListener('
 function setSpaceOpt(key, val) {
   state.space[key] = val;
   syncViewUI();
-  const needCalc = (key === 'bLines' && val && !(spaceRes && spaceRes.B)) || (key === 'aArrows' && val && !(spaceRes && spaceRes.arrows)) || key === 'density' || key === 'layers' || key === 'layerSpan';
+  const needCalc = (key === 'bLines' && val && !(spaceRes && spaceRes.B)) || (key === 'aArrows' && val && !(spaceRes && spaceRes.arrows)) || key === 'density' || key === 'layers' || key === 'layerSpan' || key === 'arrowMode';
   if (needCalc) requestSpace(); else renderSpace();
 }
 for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) {
@@ -1815,6 +1822,7 @@ for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) {
 $('sp-density').addEventListener('input', (e) => setSpaceOpt('density', parseInt(e.target.value, 10)));
 $('sp-lineop').addEventListener('input', (e) => { state.space.lineOpacity = lineOpacityU.value = parseFloat(e.target.value); syncViewUI(); });
 $('sp-arrowop').addEventListener('input', (e) => { state.space.arrowOpacity = arrowOpacityU.value = parseFloat(e.target.value); syncViewUI(); });
+document.querySelectorAll('[data-arrowmode]').forEach((b) => b.addEventListener('click', () => setSpaceOpt('arrowMode', b.dataset.arrowmode)));
 $('sp-layers').addEventListener('input', (e) => setSpaceOpt('layers', parseInt(e.target.value, 10)));
 $('sp-span').addEventListener('input', (e) => setSpaceOpt('layerSpan', parseFloat(e.target.value)));
 function syncViewUI() {
@@ -1826,6 +1834,8 @@ function syncViewUI() {
   $('sp-layers').value = state.space.layers; $('v-layers').textContent = `${state.space.layers}장`;
   $('sp-span').value = state.space.layerSpan; $('v-span').textContent = `±${state.space.layerSpan.toFixed(1)}`;
   $('arrow-opts').style.display = state.space.aArrows ? '' : 'none';
+  $('layer-opts').style.display = state.space.arrowMode === 'layers' ? '' : 'none';
+  document.querySelectorAll('[data-arrowmode]').forEach((b) => b.classList.toggle('active', b.dataset.arrowmode === state.space.arrowMode));
   $('v-density').textContent = ['', '성기게', '보통', '촘촘히'][state.space.density];
 }
 

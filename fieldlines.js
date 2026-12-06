@@ -38,6 +38,23 @@ export function boxMeanA(sc, half) {
   return m.map((v) => v / n);
 }
 
+// 지터 격자 점과 그 점의 장 벡터: Float32Array [x,y,z,vx,vy,vz] * n
+export function jitterSamples(f, half, n, seed = 7, jitter = 0.35) {
+  const R = rng(seed), out = new Float64Array(3);
+  const buf = new Float32Array(n * n * n * 6);
+  const step = (2 * half) / n;
+  let k = 0;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (let l = 0; l < n; l++) {
+    const x = -half + (i + 0.5 + (R() - 0.5) * 2 * jitter) * step;
+    const y = -half + (j + 0.5 + (R() - 0.5) * 2 * jitter) * step;
+    const z = -half + (l + 0.5 + (R() - 0.5) * 2 * jitter) * step;
+    f(x, y, z, out);
+    buf[k++] = x; buf[k++] = y; buf[k++] = z;
+    buf[k++] = out[0]; buf[k++] = out[1]; buf[k++] = out[2];
+  }
+  return buf;
+}
+
 // 수평 층(z = zs[k]) 위 규칙 격자 n×n 점과 장 벡터: Float32Array [x,y,z,vx,vy,vz] * (n·n·층 수)
 // 교과서의 2D 벡터장 그림을 몇 장 쌓은 모양. 위치를 흔들면(지터) 눈이 흐름을 못 읽는다.
 export function layerSamples(f, half, n, zs) {

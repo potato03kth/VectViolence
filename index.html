@@ -45,14 +45,20 @@
     <div class="space-only">
       <label class="chk"><input type="checkbox" id="sp-aLines"> <span class="sw sw-a"></span>A 유선 (A를 따라가는 선)</label>
       <label class="chk"><input type="checkbox" id="sp-aFlow"> A 흐름 (선 위의 빛, 빠를수록 |A| 큼)</label>
-      <label class="chk"><input type="checkbox" id="sp-aArrows"> A 화살표 (수평 층 위 격자)</label>
+      <label class="chk"><input type="checkbox" id="sp-aArrows"> A 화살표</label>
       <div id="arrow-opts">
+        <div class="btn-row">
+          <button data-arrowmode="scatter" title="공간 전체에 흩뿌림, 길이 ∝ |A|">공간에 흩뿌리기</button>
+          <button data-arrowmode="layers" title="수평 층 위 규칙 격자, 길이 거의 고정">수평 층</button>
+        </div>
         <label class="slider">화살표 불투명도 <span id="v-arrowop"></span>
           <input type="range" id="sp-arrowop" min="0.1" max="1" step="0.05"></label>
+        <div id="layer-opts">
         <label class="slider">층 개수 <span id="v-layers"></span>
           <input type="range" id="sp-layers" min="1" max="5" step="1"></label>
         <label class="slider">층 높이 범위 <span id="v-span"></span>
           <input type="range" id="sp-span" min="0.2" max="2" step="0.1"></label>
+        </div>
       </div>
       <label class="chk"><input type="checkbox" id="sp-bLines"> <span class="sw sw-b"></span>B 자기력선 <kbd>B</kbd></label>
       <label class="slider">유선·자기력선 불투명도 <span id="v-lineop"></span>

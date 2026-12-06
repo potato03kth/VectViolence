@@ -6,7 +6,7 @@ import {
   makeScene, sceneAB, numericDivCurl, nearSolenoidWall, lambdaAt,
   lineIntegral, loopPieces, openPathPieces, loopFlux, wireNearSurface,
 } from './physics.js';
-import { traceLines, fieldFn, boxMeanA, layerSamples } from './fieldlines.js';
+import { traceLines, fieldFn, boxMeanA, layerSamples, jitterSamples } from './fieldlines.js';
 
 // 유선 묶음을 전송용 평평한 배열로
 function packLines(res) {
@@ -80,7 +80,11 @@ self.onmessage = (e) => {
       res.A = packLines(traceLines(fA, { half: m.half, dsep: m.dsepA, maxLines: m.maxA, seedGrid: m.seedGrid }));
       // 자기력선은 다른 선에 가까워져도 멈추지 않고(끊김 방지) 공 바깥 1.5배까지 따라간다. 바깥 부분은 그릴 때 흐려진다.
       if (m.wantB) res.B = packLines(traceLines(fieldFn(sc, 'B'), { half: m.half, dsep: m.dsepB, maxLines: m.maxB, seedGrid: m.seedGrid, seed: 5, stopNear: false, outer: m.half * 1.5 }));
-      if (m.arrowsN) res.arrows = layerSamples(fA, m.arrowHalf, m.arrowsN, m.arrowZs);
+      // 화살표 배치: 'scatter' 공간 전체 지터 격자 | 'layers' 수평 층 위 규칙 격자
+      if (m.arrowsN) res.arrows = m.arrowMode === 'layers'
+        ? layerSamples(fA, m.arrowHalf, m.arrowsN, m.arrowZs)
+        : jitterSamples(fA, m.half, m.arrowsN);
+      res.arrowMode = m.arrowMode;
     }
     res.ms = performance.now() - t0;
     self.postMessage(res);
