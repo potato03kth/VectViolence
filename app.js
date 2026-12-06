@@ -28,7 +28,7 @@ if (window.innerWidth < window.innerHeight) HOME.pos.multiplyScalar(Math.min(1.8
 // ---------------------------------------------------------------- 상태
 const state = {
   view: 'space',      // 'space': A만 3D로 (기본) | 'section': 단면 모드
-  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2, layers: 3, layerSpan: 1.5 },
+  space: { aLines: true, aFlow: true, aArrows: false, bLines: false, density: 2, layers: 3, layerSpan: 1.5, lineOpacity: 1, arrowOpacity: 0.85 },
   presetIndex: 0,
   options: { opposite: false, finite: false },
   section: { ...SECTION_XY },
@@ -592,10 +592,11 @@ function placeSectionGroup(sec) {
 //  - A 흐름: 유선 위를 A 방향으로 흐르는 빛 점. 빠르기 ∝ |A|
 //  - A 화살표: 지터 격자에 흩뿌린 3D 화살표. 길이 ∝ |A| (기준값에서 잘림), 밝기 = 로그
 //  - B 자기력선: 초록 선 (기본 꺼짐)
-// 선은 더하기 혼합(additive)으로 그린다: 검정 배경에서 겹친 곳이 밝아지고, 그리는 순서를 따지지 않아도 된다.
+// 선은 보통 알파 혼합으로 그린다. 겹친 곳은 밝아지지만 선 자신의 색보다 밝아지지 않는다(더하기 혼합처럼 하얗게 타지 않음).
+// 불투명도는 슬라이더(유선·화살표 따로).
 const SPACE_HALF = 2.4;
 const SPACE_DECADES = 2.5;
-const ADDITIVE = 2; // THREE.AdditiveBlending (묶음 파일에 상수 이름을 더 넣지 않으려고 값으로 씀)
+const lineOpacityU = { value: 1 }, arrowOpacityU = { value: 0.85 }; // 메시를 다시 만들어도 같은 값을 쓰게 공유
 const FLOW_SPACING = 0.5;  // 흐름 점 간격 (장면 단위, 대략)
 const FLOW_SPEED = 0.9;    // |A| = 기준값일 때 흐름 점 속도 (장면 단위/초)
 const spaceGroup = new THREE.Group();
@@ -604,6 +605,7 @@ const spaceDensity = { 1: { dsepA: 0.32, maxA: 50 }, 2: { dsepA: 0.24, maxA: 90 
 
 function glowMaterial() {
   return new THREE.ShaderMaterial({
+    uniforms: { uOpacity: lineOpacityU },
     vertexShader: /* glsl */`
       attribute vec4 aCol;
       varying vec4 vCol;
@@ -612,12 +614,14 @@ function glowMaterial() {
         gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */`
+      uniform float uOpacity;
       varying vec4 vCol;
       void main() {
-        if (vCol.a < 0.01) discard;
-        gl_FragColor = vec4(vCol.rgb * vCol.a, 1.0);
+        float a = vCol.a * uOpacity;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(vCol.rgb, a);
       }`,
-    transparent: true, depthWrite: false, blending: ADDITIVE,
+    transparent: true, depthWrite: false,
   });
 }
 function makeGlowMesh(geo, max) {
@@ -635,7 +639,7 @@ function growGlowMesh(mesh, n) {
   spaceGroup.remove(mesh);
   mesh.dispose();
   const geo = mesh.geometry.deleteAttribute('aCol');
-  return mesh.userData.solid ? makeSolidMesh(geo, Math.ceil(n * 1.3)) : makeGlowMesh(geo, Math.ceil(n * 1.3));
+  return mesh.userData.solid ? makeSolidMesh(geo, Math.ceil(n * 1.3), mesh.userData.order) : makeGlowMesh(geo, Math.ceil(n * 1.3));
 }
 const tubeGeo = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true).rotateX(Math.PI / 2);
 const flowGeo = new THREE.SphereGeometry(1, 8, 6);
@@ -644,10 +648,14 @@ const headGeo = new THREE.ConeGeometry(1, 1, 8).rotateX(Math.PI / 2).translate(0
 let aTubes = makeGlowMesh(tubeGeo, 20000);
 let bTubes = makeGlowMesh(tubeGeo, 8000);
 let flowMesh = makeGlowMesh(flowGeo, 3000);
-// 화살표는 불투명하게, 깊이를 써서 그린다 (겹친 곳이 하얗게 타지 않고 앞의 것이 뒤를 가린다).
+// 화살표: 불투명도 슬라이더, 보통 알파 혼합, 깊이를 쓴다. 머리를 몸통보다 먼저 그려서(renderOrder)
+// 머리 뒤에 가려진 몸통은 깊이 검사에서 빠진다: 한 화살표 안에서 머리와 몸통이 겹쳐 두 번 칠해지지 않는다.
+// 앞면만 그린다(원기둥·원뿔은 볼록이라 한 픽셀에 한 겹).
 // 면 방향에 따라 살짝 음영을 줘서 원뿔·원기둥이 입체로 읽히게 한다.
 function solidMaterial() {
   return new THREE.ShaderMaterial({
+    uniforms: { uOpacity: arrowOpacityU },
+    transparent: true, depthWrite: true,
     vertexShader: /* glsl */`
       attribute vec4 aCol;
       varying vec3 vCol;
@@ -659,20 +667,22 @@ function solidMaterial() {
         gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */`
+      uniform float uOpacity;
       varying vec3 vCol;
       varying float vShade;
-      void main() { gl_FragColor = vec4(vCol * vShade, 1.0); }`,
+      void main() { gl_FragColor = vec4(vCol * vShade, uOpacity); }`,
   });
 }
-function makeSolidMesh(geo, max) {
+function makeSolidMesh(geo, max, order) {
   const m = makeGlowMesh(geo, max);
   m.material = solidMaterial();
-  m.renderOrder = 2;
+  m.renderOrder = order;
+  m.userData.order = order;
   m.userData.solid = true;
   return m;
 }
-let shaftMesh = makeSolidMesh(shaftGeo, 1200);
-let headMesh = makeSolidMesh(headGeo, 1200);
+let headMesh = makeSolidMesh(headGeo, 1200, 2);
+let shaftMesh = makeSolidMesh(shaftGeo, 1200, 2.05);
 
 // 세기 → [0, 1] (로그)
 function magT(m, ref) {
@@ -1803,12 +1813,16 @@ for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) {
   $(`sp-${key}`).addEventListener('change', (e) => setSpaceOpt(key, e.target.checked));
 }
 $('sp-density').addEventListener('input', (e) => setSpaceOpt('density', parseInt(e.target.value, 10)));
+$('sp-lineop').addEventListener('input', (e) => { state.space.lineOpacity = lineOpacityU.value = parseFloat(e.target.value); syncViewUI(); });
+$('sp-arrowop').addEventListener('input', (e) => { state.space.arrowOpacity = arrowOpacityU.value = parseFloat(e.target.value); syncViewUI(); });
 $('sp-layers').addEventListener('input', (e) => setSpaceOpt('layers', parseInt(e.target.value, 10)));
 $('sp-span').addEventListener('input', (e) => setSpaceOpt('layerSpan', parseFloat(e.target.value)));
 function syncViewUI() {
   document.querySelectorAll('[data-viewmode]').forEach((b) => b.classList.toggle('active', b.dataset.viewmode === state.view));
   for (const key of ['aLines', 'aFlow', 'aArrows', 'bLines']) $(`sp-${key}`).checked = state.space[key];
   $('sp-density').value = state.space.density;
+  $('sp-lineop').value = state.space.lineOpacity; $('v-lineop').textContent = state.space.lineOpacity.toFixed(2);
+  $('sp-arrowop').value = state.space.arrowOpacity; $('v-arrowop').textContent = state.space.arrowOpacity.toFixed(2);
   $('sp-layers').value = state.space.layers; $('v-layers').textContent = `${state.space.layers}장`;
   $('sp-span').value = state.space.layerSpan; $('v-span').textContent = `±${state.space.layerSpan.toFixed(1)}`;
   $('arrow-opts').style.display = state.space.aArrows ? '' : 'none';
