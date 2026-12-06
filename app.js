@@ -3,7 +3,7 @@
 // 카메라 회전은 재계산을 부르지 않는다. 재계산은 도선·단면·격자가 바뀔 때만.
 import * as THREE from './vendor/three.min.js';
 import { OrbitControls } from './vendor/three.min.js';
-import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX } from './presets.js';
+import { PRESETS, wiresToSegments, presetSolenoids, SECTION_XY, SECTION_YZ, SECTION_ZX, SANDBOX_DEFAULT } from './presets.js';
 import { loopPieces, openPathPieces, samplePieces, loopBasis, makeScene, sceneAB } from './physics.js';
 import { contourThrough, contourLevels } from './contour.js';
 
@@ -33,7 +33,8 @@ const state = {
     bArrows: false, fog: false, fogAmount: 0.75 }, // M5 나머지: B 화살표, 깊이 흐림(안개)
   overlay: false,     // 공간 보기 위에 단면 겹쳐 보기 (설계서 2.0: 둘을 겹쳐 켤 수도 있다)
   presetIndex: 0,
-  options: { opposite: false, finite: false },
+  options: { opposite: false, finite: false, sandbox: JSON.parse(JSON.stringify(SANDBOX_DEFAULT)) },
+  sandboxSel: 0,      // 샌드박스에서 고른 도선 번호 (M6)
   section: { ...SECTION_XY },
   layers: { aArrow: false, bArrow: true, color: 'An', plane: true },
   grid: isSmall ? 40 : 60,
@@ -964,7 +965,7 @@ function requestSpace() {
     arrowsN: S.aArrows || S.bArrows ? (S.arrowMode === 'layers' ? arrowLayout().n : (isSmall ? 7 : 10)) : 0, arrowHalf: arrowLayout().half, arrowZs: arrowLayout().zs,
     arrowsA: S.aArrows, arrowsB: S.bArrows,
     seedGrid: isSmall ? 12 : 16,
-    shiftA: PRESETS[state.presetIndex].key === 'parallel',
+    shiftA: hasLongWire(),
   });
 }
 
@@ -1519,7 +1520,7 @@ function showProbe(clientX, clientY) {
     `<div class="pb">B<sub>n</sub> = <b>${num(Bn)}</b></div>`,
     `<div class="dim">위치 (${p.map((x) => x.toFixed(2)).join(', ')})${gauge ? ' · A′ = A + ∇λ (게이지 붓 포함)' : ' · 쿨롱 게이지'}</div>`,
   ];
-  if (PRESETS[state.presetIndex].key === 'parallel') rows.push('<div class="dim">평행 도선의 A에는 큰 상수가 얹혀 있음 (먼 되돌이 도선, 게이지라 B와 무관)</div>');
+  if (hasLongWire()) rows.push('<div class="dim">긴 직선 도선의 A에는 큰 상수가 얹혀 있음 (먼 되돌이 도선, 게이지라 B와 무관)</div>');
   probeEl.innerHTML = rows.join('');
   probeEl.hidden = false;
   const W = window.innerWidth, H = window.innerHeight, bw = probeEl.offsetWidth, bh = probeEl.offsetHeight;
@@ -1870,7 +1871,7 @@ $('opt-opposite').addEventListener('change', (e) => {
   state.options.opposite = e.target.checked;
   if (PRESETS[state.presetIndex].key === 'parallel') reloadWiresOnly();
 });
-function reloadWiresOnly() {
+function reloadWiresOnly(interactive = false) {
   const p = PRESETS[state.presetIndex];
   const wires = p.build(state.options);
   const segs = wiresToSegments(wires);
@@ -1879,7 +1880,7 @@ function reloadWiresOnly() {
   pool.setWires(segs, sols);
   setMainWires(segs, sols);
   buildWires(wires);
-  requestSection();
+  requestSection(interactive);
   requestPaths();
   if (state.view === 'space') requestSpace();
 }
@@ -2082,6 +2083,7 @@ function syncUI() {
   $('opt-opposite').checked = state.options.opposite;
   $('opt-finite-wrap').style.display = PRESETS[state.presetIndex].key === 'solenoid' ? '' : 'none';
   $('opt-finite').checked = state.options.finite;
+  syncSandboxUI();
   $('l-aArrow').checked = state.layers.aArrow;
   $('l-bArrow').checked = state.layers.bArrow;
   $('l-plane').checked = state.layers.plane;
@@ -2094,6 +2096,89 @@ function syncUI() {
   syncSectionUI();
   syncToolUI();
 }
+
+// ---- 샌드박스 도형 도선 (4절, M6)
+const SB_NAMES = { ellipse: '타원 고리', rect: '직사각형 고리', line: '긴 직선 도선' };
+const SB_SLIDERS = { 'sb-I': 'I', 'sb-a': 'a', 'sb-b': 'b', 'sb-th': 'theta', 'sb-ph': 'phi' };
+const sbMark = new THREE.Mesh(new THREE.SphereGeometry(0.06, 14, 10),
+  new THREE.MeshBasicMaterial({ color: 0xffb060, transparent: true, opacity: 0.85, depthTest: false }));
+sbMark.renderOrder = 6;
+scene.add(sbMark);
+// 긴 직선 도선(평행 도선 프리셋, 샌드박스 직선 도선)이 있으면 A에 큰 상수가 얹힌다 (먼 되돌이 도선, 게이지)
+function hasLongWire() {
+  const key = PRESETS[state.presetIndex].key;
+  return key === 'parallel' || (key === 'sandbox' && state.options.sandbox.some((w) => w.type === 'line'));
+}
+function isSandbox() { return PRESETS[state.presetIndex].key === 'sandbox'; }
+function sbList() { return state.options.sandbox; }
+function sbChanged(interactive = false) {
+  syncSandboxUI();
+  if (isSandbox()) reloadWiresOnly(interactive);
+}
+function syncSandboxUI() {
+  const on = isSandbox();
+  $('sandbox-panel').style.display = on ? '' : 'none';
+  const L = sbList();
+  state.sandboxSel = Math.min(state.sandboxSel, L.length - 1);
+  const sh = L[state.sandboxSel];
+  sbMark.visible = on && !!sh;
+  if (sh) sbMark.position.fromArray(sh.c);
+  if (!on) return;
+  const box = $('sb-list');
+  box.innerHTML = '';
+  L.forEach((w, i) => {
+    const b = document.createElement('button');
+    b.textContent = `${i + 1} ${SB_NAMES[w.type]}${w.I < 0 ? ' (−)' : ''}`;
+    b.classList.toggle('active', i === state.sandboxSel);
+    b.addEventListener('click', () => { state.sandboxSel = i; syncSandboxUI(); });
+    box.appendChild(b);
+  });
+  $('sb-edit').style.display = sh ? '' : 'none';
+  if (!sh) return;
+  const isLine = sh.type === 'line';
+  $('t-sb-a').textContent = isLine ? '' : sh.type === 'rect' ? '반가로 a (u 방향)' : '반지름 a (u 방향)';
+  $('t-sb-b').textContent = sh.type === 'rect' ? '반세로 b (v 방향)' : '반지름 b (v 방향)';
+  $('w-sb-a').style.display = $('w-sb-b').style.display = isLine ? 'none' : '';
+  $('t-sb-th').textContent = isLine ? '도선 방향 기울기 θ' : '법선 기울기 θ';
+  $('t-sb-ph').textContent = isLine ? '도선 방향 방위 φ' : '법선 방위 φ';
+  for (const [id, key] of Object.entries(SB_SLIDERS)) {
+    $(`s-${id}`).value = sh[key];
+    $(`v-${id}`).textContent = key === 'theta' || key === 'phi' ? `${Math.round(sh[key])}°` : (key === 'I' && sh[key] > 0 ? '+' : '') + sh[key].toFixed(2);
+  }
+  ['x', 'y', 'z'].forEach((ax, i) => { $(`s-sb${ax}`).value = sh.c[i]; $(`v-sb${ax}`).textContent = sh.c[i].toFixed(2); });
+}
+for (const [id, key] of Object.entries(SB_SLIDERS)) {
+  const el = $(`s-${id}`);
+  el.addEventListener('input', () => { const sh = sbList()[state.sandboxSel]; if (!sh) return; sh[key] = parseFloat(el.value); sbChanged(true); });
+  el.addEventListener('change', () => sbChanged(false));
+}
+['x', 'y', 'z'].forEach((ax, i) => {
+  const el = $(`s-sb${ax}`);
+  el.addEventListener('input', () => { const sh = sbList()[state.sandboxSel]; if (!sh) return; sh.c[i] = parseFloat(el.value); sbChanged(true); });
+  el.addEventListener('change', () => sbChanged(false));
+});
+document.querySelectorAll('[data-sbadd]').forEach((b) => b.addEventListener('click', () => {
+  const type = b.dataset.sbadd, L = sbList();
+  // 새 도선은 겹치지 않게 조금씩 옮겨 놓는다
+  const k = L.length;
+  const c = type === 'line' ? [-1.7 + 0.4 * (k % 3), 0.8 * ((k % 2) ? 1 : -1), 0] : [0, 0, ((k % 5) - 2) * 0.5];
+  L.push({ type, c, a: type === 'rect' ? 0.7 : 0.8, b: type === 'rect' ? 0.5 : 0.8, theta: 0, phi: 0, I: 1 });
+  state.sandboxSel = L.length - 1;
+  if (!isSandbox()) loadPreset(PRESETS.findIndex((p) => p.key === 'sandbox')); else sbChanged();
+}));
+$('sb-del').addEventListener('click', () => {
+  const L = sbList();
+  if (!L.length) return;
+  L.splice(state.sandboxSel, 1);
+  state.sandboxSel = Math.max(0, state.sandboxSel - 1);
+  sbChanged();
+});
+$('sb-flip').addEventListener('click', () => { const sh = sbList()[state.sandboxSel]; if (sh) { sh.I = -sh.I; sbChanged(); } });
+$('sb-reset').addEventListener('click', () => {
+  state.options.sandbox = JSON.parse(JSON.stringify(SANDBOX_DEFAULT));
+  state.sandboxSel = 0;
+  sbChanged();
+});
 
 // ---- 보기 전환, 공간 보기 패널
 document.querySelectorAll('[data-viewmode]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.viewmode)));
@@ -2136,7 +2221,6 @@ function syncViewUI() {
 // ---------------------------------------------------------------- 아직 없는 기능 안내
 // 설계서 6.2의 단축키 중 아직 만들지 않은 것은 눌렀을 때 어느 단계 예정인지 알려 준다 (STATUS.md와 맞춘다).
 const PLANNED_KEYS = {
-  '5': '샌드박스 프리셋: M6 예정',
   enter: '재생/정지 (시험 전하): M8 예정',
 };
 let toastTimer = 0;

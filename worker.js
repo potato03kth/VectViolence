@@ -28,7 +28,7 @@ self.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'wires') {
     sc = makeScene({ segs: m.segs, sols: m.sols || new Float64Array(0), hills: sc.hills, eps: m.eps ?? sc.eps });
-    hasWires = true;
+    hasWires = m.segs.length > 0 || sc.sols.length > 0; // 샌드박스에서 도선을 다 지우면 장이 0
     return;
   }
   if (m.type === 'gauge') {

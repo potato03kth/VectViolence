@@ -84,6 +84,41 @@
     <label class="chk" id="opt-finite-wrap"><input type="checkbox" id="opt-finite"> 유한 길이 (고리 20개 쌓기)</label>
   </section>
 
+  <section id="sandbox-panel">
+    <h2>샌드박스 도선 <kbd>5</kbd></h2>
+    <div class="btn-row">
+      <button data-sbadd="ellipse">+ 타원 고리</button>
+      <button data-sbadd="rect">+ 직사각형 고리</button>
+      <button data-sbadd="line">+ 긴 직선 도선</button>
+    </div>
+    <div class="dim small">놓인 도선 (눌러서 고르기, 주황 공 = 고른 도선 중심)</div>
+    <div class="btn-row" id="sb-list"></div>
+    <div id="sb-edit">
+      <label class="slider">전류 I <span id="v-sb-I"></span>
+        <input type="range" id="s-sb-I" min="-3" max="3" step="0.1"></label>
+      <label class="slider">중심 x <span id="v-sbx"></span>
+        <input type="range" id="s-sbx" min="-2.5" max="2.5" step="0.01"></label>
+      <label class="slider">중심 y <span id="v-sby"></span>
+        <input type="range" id="s-sby" min="-2.5" max="2.5" step="0.01"></label>
+      <label class="slider">중심 z <span id="v-sbz"></span>
+        <input type="range" id="s-sbz" min="-2.5" max="2.5" step="0.01"></label>
+      <label class="slider" id="w-sb-a"><span id="v-sb-a"></span><b id="t-sb-a">반지름 a</b>
+        <input type="range" id="s-sb-a" min="0.1" max="2.4" step="0.01"></label>
+      <label class="slider" id="w-sb-b"><span id="v-sb-b"></span><b id="t-sb-b">반지름 b</b>
+        <input type="range" id="s-sb-b" min="0.1" max="2.4" step="0.01"></label>
+      <label class="slider"><span id="v-sb-th"></span><b id="t-sb-th">법선 기울기 θ</b>
+        <input type="range" id="s-sb-th" min="0" max="180" step="1"></label>
+      <label class="slider"><span id="v-sb-ph"></span><b id="t-sb-ph">법선 방위 φ</b>
+        <input type="range" id="s-sb-ph" min="-180" max="180" step="1"></label>
+      <div class="btn-row">
+        <button id="sb-flip">전류 방향 뒤집기</button>
+        <button id="sb-del">이 도선 지우기</button>
+      </div>
+    </div>
+    <div class="btn-row"><button id="sb-reset">처음 두 개로</button></div>
+    <div class="dim small">고리 전류는 법선(θ, φ) 둘레 오른손 방향이 +. 직선 도선은 (θ, φ) 방향으로 뻗고 화면 밖 먼 곳에서 되돌아와 닫힙니다(전류 보존, 3.5).</div>
+  </section>
+
   <section class="section-only">
     <h2>단면</h2>
     <div class="btn-row">
@@ -224,7 +259,6 @@
       <summary><h2>아직 없는 기능</h2></summary>
       <div class="small">자세한 상태는 저장소의 STATUS.md.</div>
       <ul class="small">
-        <li>샌드박스 (도선 추가) <b>M6</b></li>
         <li>시험 전하, 재생/정지 <b>M8</b></li>
         <li>파이 배포, QR <b>M9</b></li>
       </ul>
@@ -233,7 +267,7 @@
 
   <section class="dim small keys">
     <h2>단축키</h2>
-    <div><kbd>1</kbd>–<kbd>4</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
+    <div><kbd>1</kbd>–<kbd>5</kbd> 프리셋 · <kbd>R</kbd> 처음 시점 · <kbd>P</kbd> 발표 보기</div>
     <div><kbd>Q</kbd> 패널 접기 · <kbd>K</kbd> 척도 고정 · <kbd>I</kbd> 전류 애니메이션 · <kbd>S</kbd> A 공간/단면 · <kbd>O</kbd> 단면 겹쳐 보기 · <kbd>B</kbd> B 자기력선 · <kbd>Space</kbd> 보기/편집 · <kbd>C</kbd> 쿨롱 게이지 · <kbd>U</kbd> 붓질 하나 지우기 · <kbd>L</kbd> 등고선 · <kbd>H</kbd> 값 읽기 · <kbd>X</kbd>/<kbd>Y</kbd>/<kbd>Z</kbd> 단면 yz/zx/xy</div>
     <div>왼쪽 드래그 회전 · 휠 확대 · 오른쪽(Shift) 드래그 이동</div>
   </section>
